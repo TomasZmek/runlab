@@ -119,6 +119,11 @@ Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují
 
 ## Spuštění
 
+**Na NASu** z hotových obrazů (ghcr.io, amd64 i arm64): `deploy/docker-compose.yml` + `deploy/.env.example`.
+Návod včetně Dockhandu a náhrady stávajícího kontejneru `garmin-connect`: [deploy/README.md](deploy/README.md).
+
+**Ze zdrojáků** (vývoj, vlastní build) kořenový `docker-compose.yml`:
+
 ```
 cp .env.example .env                                     # a nastav GARMIN_API_KEY
 mkdir -p data/tokens data/parquet
@@ -127,26 +132,22 @@ docker compose run --rm -it garmin-connect /runtime/venv/bin/python /app/login.p
 docker compose up -d --build
 ```
 
-Web: `http://nas:8080`. Hotové obrazy z Docker Hubu (amd64 i arm64): `<uživatel>/runlab-core` a
-`<uživatel>/runlab-garmin`, v `docker-compose.yml` stačí nahradit `build:` za `image:`.
+Web: `http://nas:8080`.
 
-### Náhrada stávajícího kontejneru garmin-connect
+## Vydání
 
-Na NASu dnes běží kontejner `garmin-connect` s ručně vloženým `server.py`. runlab ho nahrazuje
-stejnou službou (stejné jméno, port, cesty `/runtime/venv` a `/app`, stejný klíč), n8n se nemění.
-
-1. Do `.env` dej stejný `GARMIN_API_KEY`, jaký má starý kontejner (a credential „Garmin NAS“ v n8n).
-2. Do `data/tokens` zkopíruj obsah jeho svazku s tokenem (`garmin_tokens.json`), ať se nemusíš znovu přihlašovat.
-3. Starý kontejner zastav a odeber (jméno `garmin-connect` musí být volné), `docker compose up -d`, a v n8n spusť ručně workflow „plan do Garmin hodinek“
-   s `dryRun: true` v uzlu Nastaveni jako kontrolu (čte Garmin, nic nezapíše).
-4. Nefunguje-li to, nový zastav a starý znovu vytvoř ze stejného nastavení.
+`main` obsahuje jen vydané verze. Vydání = merge `develop` → `main` a tag `vX.Y.Z` na `main`;
+tag spustí `.github/workflows/docker.yml`, který postaví oba obrazy nativně na amd64 i arm64 runneru
+a publikuje je na `ghcr.io/tomaszmek/runlab-core` a `ghcr.io/tomaszmek/runlab-garmin`
+(tagy `vX.Y.Z`, `latest`, krátký hash). Stačí `GITHUB_TOKEN`, žádné tajné hodnoty.
+Nový balíček na ghcr.io je soukromý: po prvním vydání ho v GitHubu přepni na veřejný
+(Packages → balíček → Package settings → Change visibility).
 
 ## CI
 
 `.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `services/garmin-bridge/`)
-a `cargo test` + `cargo clippy` celého workspace. `.github/workflows/docker.yml` staví oba obrazy nativně na amd64 i arm64 runneru a spojí je do jednoho
-tagu (`latest`, krátký hash, `v*`) při pushi do `main` (vydání) nebo tagu `v*`. Potřebuje tajné hodnoty repozitáře `DOCKERHUB_USERNAME`
-a `DOCKERHUB_TOKEN` (přístupový token, ne heslo).
+a `cargo test` + `cargo clippy` celého workspace, kontroly modularity a u PR zkušební sestavení obou obrazů.
+`.github/workflows/docker.yml` publikuje obrazy při vydání (viz výše).
 
 ## Stav
 

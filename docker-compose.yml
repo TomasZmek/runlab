@@ -1,3 +1,4 @@
+# Sestavení ze zdrojáků (vývoj). Na NAS z hotových obrazů: deploy/docker-compose.yml
 services:
   # Jediný přístup ke Garminu pro runlab i n8n. Jméno garmin-connect a port 8000 musí zůstat,
   # n8n workflow volají http://garmin-connect:8000.

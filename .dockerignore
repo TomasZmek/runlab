@@ -8,3 +8,4 @@ docs
 *.md
 !modules/README.md
 .env
+deploy

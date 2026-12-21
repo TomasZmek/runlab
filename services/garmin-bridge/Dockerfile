@@ -1,5 +1,8 @@
 FROM python:3.12-slim-bookworm
+LABEL org.opencontainers.image.source=https://github.com/TomasZmek/runlab \
+      org.opencontainers.image.description="runlab: Garmin most (garmin-connect)"
 # Stejne cesty jako puvodni kontejner garmin-connect (/runtime/venv, /app), aby sedely navody v n8n.
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata && rm -rf /var/lib/apt/lists/*
 RUN python -m venv /runtime/venv \
  && /runtime/venv/bin/pip install --no-cache-dir "garminconnect==0.3.22"
 WORKDIR /app
