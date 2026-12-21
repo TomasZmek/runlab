@@ -116,8 +116,11 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
   `Secure` za HTTPS proxy (`X-Forwarded-Proto: https`). Formuláře nesou CSRF token (doplní ho jádro samo).
 - **Hesla:** Argon2id, aspoň 10 znaků. Po 5 špatných pokusech je účet na 15 minut zamčený,
   z jedné adresy max. 20 neúspěchů za 15 minut.
+- **Druhý faktor (TOTP):** volitelně na stránce Účet: QR kód pro aplikaci (Aegis, Google Authenticator,
+  1Password, Bitwarden…), 10 jednorázových záložních kódů. Kód nejde použít dvakrát, špatné kódy se počítají
+  do zámku účtu. Správce ho může uživateli vypnout na stránce Uživatelé.
 - **Obnova přístupu:** v terminálu kontejneru `runlab admin reset-password <jméno>` (vypíše nové heslo,
-  zruší relace), přehled účtů `runlab admin users`.
+  zruší relace), `runlab admin disable-2fa <jméno>` (ztracený telefon), přehled účtů `runlab admin users`.
 
 ## Konfigurace (proměnné prostředí)
 
