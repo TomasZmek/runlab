@@ -2326,7 +2326,10 @@ dependencies = [
  "axum",
  "chrono",
  "polars",
+ "serde",
  "serde_json",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
