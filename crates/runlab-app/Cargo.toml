@@ -8,9 +8,14 @@ edition.workspace = true
 name = "runlab"
 path = "src/main.rs"
 
+# Moduly zkompilované do binárky; každý jde vypnout (`--no-default-features` = jen jádro).
+[features]
+default = ["mod-garmin-bridge"]
+mod-garmin-bridge = ["dep:runlab-mod-garmin-bridge"]
+
 [dependencies]
 runlab-core.workspace = true
-runlab-mod-garmin-bridge.workspace = true
+runlab-mod-garmin-bridge = { workspace = true, optional = true }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true

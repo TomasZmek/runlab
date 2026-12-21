@@ -41,6 +41,7 @@ Git repozitář je ve formátu SHA-256. `actions/checkout` ho neumí, workflow p
 
 ## Kontroly
 `cd services/garmin-bridge && python -m unittest -v`, `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings` (první build kvůli Polars ~2 min).
+Pravidla modulů (BLUEPRINT kap. 7.4): `cargo clippy -p runlab-app --no-default-features --all-targets -- -D warnings` (aplikace bez modulů) a `scripts/check-modules.sh` (jádro ani modul nezávisí na jiném modulu).
 
 ## Struktura
 `crates/runlab-core` jádro (nezná moduly) · `crates/runlab-app` binárka · `modules/<id>` moduly · `services/garmin-bridge` Python most · `dev/` mock pro lokální vývoj.

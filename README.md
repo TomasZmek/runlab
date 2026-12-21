@@ -72,6 +72,10 @@ ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 |---|---|
 | `garmin-bridge` | joby „aktivity“ a „zdravi“ přes Garmin most; ve výchozím stavu zapnutý |
 
+Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, výchozí).
+`cargo build -p runlab-app --no-default-features` sestaví samotné jádro. Modul závisí jen na
+`runlab-core`, nikdy na jiném modulu; hlídá to `scripts/check-modules.sh` v CI.
+
 ## Synchronizace (joby)
 
 - Moduly deklarují joby, jádro je spouští v jejich intervalu jen u zapnutého modulu, nikdy dvakrát
