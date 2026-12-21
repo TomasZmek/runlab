@@ -14,13 +14,19 @@ Cíl: lepší přehled o běžeckém tréninku a pohodlná cesta „plán v tabu
   a naplánování na datum (`/workouts/{id}/schedule`), odkud si ho hodinky stáhnou.
 - Webový editor a náhled tréninku (délka, odhad času a km).
 
-## 3. Plán z Google tabulky
-- Zdroj: Google Sheet, řádek = datum + slovní popis tréninku (např. „15' rozklus, 6×1 km @4:05 p. 2' klus, 10' výklus“).
-- Načtení: nejjednodušeji CSV export publikované tabulky (bez přihlášení), případně Sheets API se service accountem.
-- Synchronizace plánu do `plan.parquet`, v přehledu plán vs. skutečnost po týdnech.
+## 3. Google tabulka od trenérky
+- Formát všech listů je popsaný v docs/sheet-format.md.
+- Tabulka je soukromá a trenérčina, takže nejde publikovat jako CSV. Čtení přes Google Sheets API
+  v sidecaru (jen čtení), token uložený ve volume stejně jako u Garminu.
+- Synchronizace do `plan.parquet` (den → text plánu, skutečnost, km, RPE), `races.parquet` a
+  `calendar.parquet` (závody s cílovým časem, dovolené, služebky), `profile` (tréninková tempa, PB, cíle),
+  `costs.parquet` (platby, výživa).
+- V přehledu: plán vs. skutečnost po týdnech, odpočet do závodů, náklady za měsíc a rok.
 
 ## 4. LLM převod textu na trénink
 - Slovní popis z tabulky → strukturovaný trénink (bod 2) přes LLM s vynuceným JSON schématem.
+  V promptu slovníček zkratek a tréninková tempa z dotazníku (pro „tempo“, „T10“ apod.).
+  Osobní a zdravotní údaje z dotazníku se do LLM neposílají.
 - Poskytovatel přepínatelný (OpenAI, Anthropic, lokální model); klíč jen v env.
 - Výsledek se vždy validuje v Rustu a ukáže k potvrzení, než se nahraje do Garminu.
 - Běžné zápisy půjde parsovat i bez LLM (levnější, deterministické); LLM jako záloha.
