@@ -6,16 +6,27 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+env:
+  REGISTRY_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+
 jobs:
-  image:
-    runs-on: ubuntu-latest
+  build:
+    # každá architektura se staví nativně (amd64 i arm64 runner), bez pomalé QEMU emulace
     strategy:
+      fail-fast: false
       matrix:
+        image: [runlab-core, runlab-sidecar]
+        arch: [amd64, arm64]
         include:
-          - name: runlab-core
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - image: runlab-core
             context: ./core
-          - name: runlab-sidecar
+          - image: runlab-sidecar
             context: ./sidecar
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -23,19 +34,30 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.name }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=
-            type=ref,event=tag
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           push: true
-          platforms: linux/amd64
-          tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          platforms: linux/${{ matrix.arch }}
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: [runlab-core, runlab-sidecar]
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Spojit amd64 a arm64 do jednoho tagu
+        run: |
+          IMG=${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}
+          TAGS="-t $IMG:latest -t $IMG:${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then TAGS="$TAGS -t $IMG:${GITHUB_REF_NAME}"; fi
+          docker buildx imagetools create $TAGS $IMG:${GITHUB_SHA}-amd64 $IMG:${GITHUB_SHA}-arm64
