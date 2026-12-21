@@ -1,0 +1,18 @@
+services:
+  sidecar:
+    build: ./sidecar
+    restart: unless-stopped
+    volumes:
+      - ./data/tokens:/data/tokens      # Garmin tokeny, vytvoří je jednorázově login.py
+    # záměrně bez publikovaného portu, je dostupný jen uvnitř compose sítě
+
+  core:
+    build: ./core
+    restart: unless-stopped
+    depends_on: [sidecar]
+    ports:
+      - "8080:8080"                     # jen domácí síť / VPN, nevystavuj do internetu
+    volumes:
+      - ./data/parquet:/data
+    environment:
+      SYNC_FROM: "2025-01-01"           # kam až stáhnout historii při prvním běhu
