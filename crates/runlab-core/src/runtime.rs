@@ -228,6 +228,7 @@ impl Runtime {
             .route("/moduly/{id}/zapnout", post(enable))
             .route("/moduly/{id}/vypnout", post(disable))
             .route("/moduly/{id}/nastaveni", post(save_config))
+            .route("/sync", post(sync_all))
             .route("/joby", get(jobs_page))
             .route("/joby/{module}/{job}/spustit", post(run_job_now))
             .with_state(self.clone());
@@ -288,6 +289,29 @@ async fn save_trust(State(rt): State<Arc<Runtime>>, Form(f): Form<BTreeMap<Strin
         Ok(()) => Redirect::to("/moduly").into_response(),
         Err(e) => bad(e),
     }
+}
+
+/// Tlačítko Synchronizovat: hned spustí všechny joby zapnutých modulů.
+async fn sync_all(State(rt): State<Arc<Runtime>>) -> Response {
+    let results = jobs::run_all(&rt).await;
+    let mut b = String::from("<h2>Synchronizace</h2>");
+    if results.is_empty() {
+        b += "<p class=\"mut\">Žádný zapnutý modul nemá joby.</p>";
+    } else {
+        b += "<table><tr><th class=\"l\">Modul</th><th class=\"l\">Job</th><th class=\"l\">Výsledek</th></tr>";
+        for (m, j, r) in &results {
+            let r = match r {
+                RunResult::Ok(o) => format!("ok: {}", o.message),
+                RunResult::Failed(e) => format!("chyba: {e}"),
+                RunResult::Skipped => "přeskočeno (už běží)".into(),
+            };
+            b += &format!("<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td></tr>", web::esc(m), web::esc(j), web::esc(&r));
+        }
+        b += "</table>";
+    }
+    let failed = results.iter().any(|(_, _, r)| matches!(r, RunResult::Failed(_)));
+    let status = if failed { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
+    (status, rt.page("Synchronizace", b + "<p><a href=\"/joby\">Joby a historie běhů</a></p>")).into_response()
 }
 
 async fn run_job_now(State(rt): State<Arc<Runtime>>, UrlPath((module, job)): UrlPath<(String, String)>) -> Response {
@@ -470,6 +494,7 @@ mod tests {
         let rt = Runtime::new(Store::open(&dir.0).unwrap(), vec![]).unwrap();
         assert_eq!(status(&rt, "GET", "/moduly").await, StatusCode::OK);
         assert_eq!(status(&rt, "GET", "/joby").await, StatusCode::OK);
+        assert_eq!(status(&rt, "POST", "/sync").await, StatusCode::OK);
         assert_eq!(status(&rt, "POST", "/joby/test/sync/spustit").await, StatusCode::CONFLICT);
         assert_eq!(rt.trust(), vec!["manual".to_string()]);
     }
