@@ -1,6 +1,6 @@
 FROM python:3.13-slim
 WORKDIR /app
-RUN pip install --no-cache-dir garminconnect fastapi "uvicorn[standard]"
+RUN pip install --no-cache-dir "garminconnect==0.3.22" fastapi "uvicorn[standard]"
 COPY app.py login.py ./
 ENV GARMIN_TOKENSTORE=/data/tokens
 EXPOSE 8001

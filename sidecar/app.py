@@ -120,7 +120,8 @@ def workouts(start: int = 0, limit: int = 100):
 
 @app.post("/workouts")
 def upload_workout(body: dict):
-    return call(client().upload_running_workout, body)
+    # upload_running_workout chce typovaný RunningWorkout, my posíláme hotový Garmin JSON
+    return call(client().upload_workout, body)
 
 
 @app.post("/workouts/{wid}/schedule")
