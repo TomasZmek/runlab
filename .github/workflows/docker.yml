@@ -1,18 +1,62 @@
 name: docker
 
-# Vydání: tag v* (z main) postaví oba obrazy pro amd64 i arm64 a publikuje je na ghcr.io.
-# Žádné tajné hodnoty, stačí GITHUB_TOKEN s oprávněním packages: write.
+# Vydání (#46): každý push do main přečte verzi z Cargo.toml. Pokud tag vX.Y.Z ještě neexistuje,
+# postaví oba obrazy pro amd64 i arm64, publikuje je na ghcr.io (vX.Y.Z, latest) a vytvoří tag
+# a GitHub Release s poznámkami z docs/releases/vX.Y.Z.md. Bez nové verze jen obrazy se zkráceným sha.
+# Žádné tajné hodnoty, stačí GITHUB_TOKEN.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
+concurrency:
+  group: vydani
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Verze a poznámky k vydání
+        id: v
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          VER=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ -n "$VER" ] || { echo "::error::verze v Cargo.toml nenalezena"; exit 1; }
+          TAG="v$VER"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          if git -c http.extraheader="AUTHORIZATION: basic $AUTH" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG už existuje, vydání se nedělá."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Vydání jen z main."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            [ -s "docs/releases/$TAG.md" ] || { echo "::error::chybí poznámky k vydání docs/releases/$TAG.md"; exit 1; }
+            echo "Nové vydání $TAG"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: version
     # každá architektura se staví nativně (amd64 i arm64 runner), bez pomalé QEMU emulace
     strategy:
       fail-fast: false
@@ -40,7 +84,7 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_REF"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
       # ghcr.io chce jméno malými písmeny
       - name: Jméno obrazu
@@ -64,7 +108,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
 
   manifest:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -77,9 +121,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Spojit amd64 a arm64 do jednoho tagu
+        env:
+          RELEASE: ${{ needs.version.outputs.release }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           IMG=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.image }}
           TAGS="-t $IMG:${GITHUB_SHA::7}"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then TAGS="$TAGS -t $IMG:${GITHUB_REF_NAME} -t $IMG:latest"; fi
+          if [ "$RELEASE" = true ]; then TAGS="$TAGS -t $IMG:$TAG -t $IMG:latest"; fi
           docker buildx imagetools create $TAGS $IMG:${GITHUB_SHA}-amd64 $IMG:${GITHUB_SHA}-arm64
           docker buildx imagetools inspect $IMG:${GITHUB_SHA::7}
+
+  release:
+    needs: [version, manifest]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Tag a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          OWNER=${GITHUB_REPOSITORY_OWNER,,}
+          {
+            cat "docs/releases/$TAG.md"
+            printf '\n## Obrazy\n- `ghcr.io/%s/runlab-core:%s`\n- `ghcr.io/%s/runlab-garmin:%s`\n' "$OWNER" "$TAG" "$OWNER" "$TAG"
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --latest

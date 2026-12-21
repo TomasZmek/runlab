@@ -26,7 +26,8 @@ Mock vrací vymyšlené aktivity a zdraví. Nové endpointy mostu doplňovat i d
 - Commity odkazují issue (`#12`).
 
 ## Větve
-- `main` = jen verze k vydání (merge z `develop`, tag `vX.Y.Z`, z něj se staví obrazy na ghcr.io; nasazení `deploy/`).
+- `main` = jen verze k vydání (merge z `develop`; verze z `Cargo.toml` + `docs/releases/vX.Y.Z.md`, workflow
+  `docker.yml` po merge sám vytvoří tag, GitHub Release a obrazy na ghcr.io; nasazení `deploy/`).
 - `develop` = vývojová větev, sem se merguje hotová práce.
 - Každý ticket má vlastní větev z `develop`: `feature/<číslo>-<krátký-popis>` (např. `feature/6-workspace`),
   oprava `fix/<číslo>-…`.
