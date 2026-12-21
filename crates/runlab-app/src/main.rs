@@ -24,9 +24,13 @@ struct App {
 
 type Shared = Arc<App>;
 
-/// Moduly zkompilované do aplikace; zapínají se a nastavují na stránce Moduly.
+/// Moduly zkompilované do aplikace (cargo features `mod-*`); zapínají se a nastavují na stránce Moduly.
+#[allow(unused_mut, clippy::vec_init_then_push)]
 fn modules() -> Result<Vec<Arc<dyn Module>>> {
-    Ok(vec![Arc::new(runlab_mod_garmin_bridge::GarminBridge::new()?)])
+    let mut m: Vec<Arc<dyn Module>> = Vec::new();
+    #[cfg(feature = "mod-garmin-bridge")]
+    m.push(Arc::new(runlab_mod_garmin_bridge::GarminBridge::new()?));
+    Ok(m)
 }
 
 fn strs(v: &[String]) -> Vec<&str> {
