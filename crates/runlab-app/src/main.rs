@@ -276,7 +276,10 @@ async fn main() -> Result<()> {
         lock: tokio::sync::Mutex::new(()),
     });
 
-    // synchronizace na pozadí každých 30 minut
+    // plánovač jobů modulů a doručování událostí (#9)
+    runlab_core::jobs::start(&app.rt);
+
+    // synchronizace na pozadí každých 30 minut (do #10, pak ji převezme job modulu garmin-bridge)
     let bg = app.clone();
     tokio::spawn(async move {
         loop {

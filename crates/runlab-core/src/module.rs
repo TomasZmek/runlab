@@ -1,5 +1,8 @@
 //! Rozhraní modulu (docs/BLUEPRINT.md kap. 4). Jádro zná jen tento trait, ne konkrétní moduly.
-use crate::runtime::Runtime;
+use crate::{
+    jobs::{BoxFuture, Event, JobSpec},
+    runtime::Runtime,
+};
 use axum::Router;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -131,5 +134,15 @@ pub trait Module: Send + Sync + 'static {
     /// Widgety na přehled (volá se jen u zapnutého modulu).
     fn widgets(&self, _rt: &Runtime) -> Vec<Widget> {
         vec![]
+    }
+
+    /// Periodické úlohy (sync apod.); plánovač je spouští jen u zapnutého modulu.
+    fn jobs(&self) -> Vec<JobSpec> {
+        vec![]
+    }
+
+    /// Reakce na interní událost (volá se jen u zapnutého modulu).
+    fn on_event(&self, _rt: &Arc<Runtime>, _event: &Event) -> BoxFuture<()> {
+        Box::pin(async {})
     }
 }

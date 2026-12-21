@@ -1,5 +1,6 @@
 //! Běhové prostředí jádra: úložiště, nastavení a registr modulů (zapnutí/vypnutí za běhu).
 use crate::{
+    jobs::{self, Event, JobSpec, RunResult, Scheduler},
     module::{Module, ModuleConfig, Widget},
     settings::{ModuleSettings, Settings},
     store::Store,
@@ -37,6 +38,8 @@ pub struct Runtime {
     state: RwLock<HashMap<&'static str, ModuleState>>,
     settings_path: PathBuf,
     env: EnvFn,
+    scheduler: Scheduler,
+    events: tokio::sync::broadcast::Sender<Event>,
 }
 
 /// Položka menu: (popisek, cesta).
@@ -72,6 +75,8 @@ impl Runtime {
             state: RwLock::new(HashMap::new()),
             settings_path,
             env,
+            scheduler: Scheduler::default(),
+            events: tokio::sync::broadcast::channel(256).0,
         });
         for m in &rt.modules {
             rt.refresh(m.manifest().id);
@@ -119,6 +124,23 @@ impl Runtime {
     /// Zapnuté moduly (pro jádro: kdo dodává data, kdo má widgety…).
     pub fn enabled(&self) -> Vec<Arc<dyn Module>> {
         self.modules.iter().filter(|m| self.is_enabled(m.manifest().id)).cloned().collect()
+    }
+
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+
+    pub fn jobs_of(&self, id: &str) -> Vec<JobSpec> {
+        self.module(id).map(|m| m.jobs()).unwrap_or_default()
+    }
+
+    /// Pošle událost zapnutým modulům (doručuje smyčka z `jobs::start`).
+    pub fn publish(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.events.subscribe()
     }
 
     pub fn config(&self, id: &str) -> ModuleConfig {
@@ -185,6 +207,7 @@ impl Runtime {
                 nav.push((e.label.into(), format!("/m/{}{path}", mf.id)));
             }
         }
+        nav.push(("Joby".into(), "/joby".into()));
         nav.push(("Moduly".into(), "/moduly".into()));
         nav
     }
@@ -205,6 +228,8 @@ impl Runtime {
             .route("/moduly/{id}/zapnout", post(enable))
             .route("/moduly/{id}/vypnout", post(disable))
             .route("/moduly/{id}/nastaveni", post(save_config))
+            .route("/joby", get(jobs_page))
+            .route("/joby/{module}/{job}/spustit", post(run_job_now))
             .with_state(self.clone());
         for m in &self.modules {
             if let Some(mr) = m.router(self.clone()) {
@@ -263,6 +288,63 @@ async fn save_trust(State(rt): State<Arc<Runtime>>, Form(f): Form<BTreeMap<Strin
         Ok(()) => Redirect::to("/moduly").into_response(),
         Err(e) => bad(e),
     }
+}
+
+async fn run_job_now(State(rt): State<Arc<Runtime>>, UrlPath((module, job)): UrlPath<(String, String)>) -> Response {
+    match jobs::run_job(&rt, &module, &job).await {
+        RunResult::Skipped => (StatusCode::CONFLICT, "job neběží: modul je vypnutý, job neexistuje nebo už běží").into_response(),
+        _ => Redirect::to("/joby").into_response(),
+    }
+}
+
+async fn jobs_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
+    use web::{col_f64, col_str, esc};
+    let fmt = "%Y-%m-%d %H:%M:%S";
+    let mut rows = String::new();
+    for m in rt.enabled() {
+        let id = m.manifest().id;
+        for j in m.jobs() {
+            let last = rt.scheduler.last_start(id, j.id).map(|t| t.format(fmt).to_string()).unwrap_or("–".into());
+            let action = if rt.scheduler.is_running(id, j.id) {
+                "běží…".to_string()
+            } else {
+                format!("<form method=\"post\" action=\"/joby/{}/{}/spustit\"><button>Spustit</button></form>", esc(id), esc(j.id))
+            };
+            rows += &format!(
+                "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{} min</td><td>{last}</td><td>{action}</td></tr>",
+                esc(m.manifest().name),
+                esc(j.label),
+                j.interval.as_secs() / 60,
+            );
+        }
+    }
+    let mut b = String::from("<h2>Joby</h2>");
+    if rows.is_empty() {
+        b += "<p class=\"mut\">Žádný zapnutý modul nemá joby.</p>";
+    } else {
+        b += "<table><tr><th class=\"l\">Modul</th><th class=\"l\">Job</th><th>Interval</th><th>Poslední start</th><th></th></tr>";
+        b += &rows;
+        b += "</table>";
+    }
+    b += "<h2>Poslední běhy</h2>";
+    match jobs::recent_runs(&rt, 50) {
+        Ok(Some(df)) => {
+            let cols: Vec<Vec<String>> = ["started_at", "module", "job", "result"].iter().map(|c| col_str(&df, c)).collect();
+            let (rec, msg) = (col_f64(&df, "records"), col_str(&df, "message"));
+            b += "<table><tr><th class=\"l\">Start</th><th class=\"l\">Modul</th><th class=\"l\">Job</th><th class=\"l\">Výsledek</th><th>Záznamů</th><th class=\"l\">Zpráva</th></tr>";
+            for i in 0..df.height() {
+                b += "<tr>";
+                for c in &cols {
+                    b += &format!("<td class=\"l\">{}</td>", esc(&c[i]));
+                }
+                b += &format!("<td>{}</td><td class=\"l\">{}</td></tr>", rec[i].map(|x| x.to_string()).unwrap_or_default(), esc(&msg[i]));
+            }
+            b += "</table>";
+        }
+        Ok(None) => b += "<p class=\"mut\">Zatím žádné běhy.</p>",
+        Err(e) => b += &format!("<p>Historii nejde načíst: {}</p>", esc(&format!("{e:#}"))),
+    }
+    rt.page("Joby", b)
 }
 
 async fn modules_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
@@ -387,6 +469,8 @@ mod tests {
         let dir = TempDir::new("rt-empty");
         let rt = Runtime::new(Store::open(&dir.0).unwrap(), vec![]).unwrap();
         assert_eq!(status(&rt, "GET", "/moduly").await, StatusCode::OK);
+        assert_eq!(status(&rt, "GET", "/joby").await, StatusCode::OK);
+        assert_eq!(status(&rt, "POST", "/joby/test/sync/spustit").await, StatusCode::CONFLICT);
         assert_eq!(rt.trust(), vec!["manual".to_string()]);
     }
 
