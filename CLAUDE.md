@@ -6,18 +6,20 @@ Osobní self-hosted „lehká Strava“ nad daty z Garmin Connect. Jeden uživat
 ## Pravidla
 - UI, komentáře a commity česky.
 - Žádná hesla, tokeny ani API klíče v kódu, obrazech ani v gitu. Tajné hodnoty jen přes env / volume.
-- Sidecar (Python) zůstává tenký: jen volá `garminconnect` a vrací JSON. Logika, úložiště a web patří do Rust jádra.
+- Garmin most (`garmin/server.py`) zůstává tenký: jen volá `garminconnect` a vrací JSON. Logika, úložiště a web patří do Rust jádra.
+- Most sdílí n8n na NASu (workflow plánu do hodinek). Stávající endpointy, jejich parametry, chybové kódy a tvar `{data}` neměnit; přidávat jen nové. Hlídají to `garmin/test_server.py`.
+- Žádné druhé přihlášení ke Garminu: vše jde přes most.
 - Úložiště je Parquet (jeden soubor na tabulku, atomický zápis přes `store::upsert`). Žádná SQL DB.
 - Odpovědi Garminu nejsou garantované, parsovat defenzivně (`Option`, `pointer`), chybějící = null.
-- Verze `garminconnect` je v sidecar/Dockerfile zafixovaná; při povýšení zkontrolovat signatury metod.
+- Verze `garminconnect` je v garmin/Dockerfile zafixovaná; při povýšení zkontrolovat, že existují všechny metody, které most volá.
 
 ## Lokální vývoj bez Garminu
 ```
 pip install fastapi uvicorn
-(cd dev && uvicorn mock_sidecar:app --port 8001) &
-cd core && RUNLAB_DATA=/tmp/runlab SIDECAR_URL=http://127.0.0.1:8001 BIND=127.0.0.1:8080 SYNC_FROM=2025-06-01 cargo run
+(cd dev && uvicorn mock_garmin:app --port 8000) &
+cd core && RUNLAB_DATA=/tmp/runlab GARMIN_URL=http://127.0.0.1:8000 GARMIN_API_KEY=$(printf 'k%.0s' {1..40}) BIND=127.0.0.1:8080 SYNC_FROM=2025-06-01 cargo run
 ```
-Mock vrací vymyšlené aktivity a zdraví. Nové endpointy sidecaru doplňovat i do mocku.
+Mock vrací vymyšlené aktivity a zdraví. Nové endpointy mostu doplňovat i do mocku.
 
 ## Kontroly
-`cd core && cargo build && cargo test && cargo clippy` (první build kvůli Polars ~2 min).
+`cd garmin && python -m unittest -v`, `cd core && cargo build && cargo test && cargo clippy` (první build kvůli Polars ~2 min).

@@ -13,10 +13,10 @@ use chrono::{Duration, Local, NaiveDate};
 use polars::prelude::*;
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration as StdDuration};
-use sync::Sidecar;
+use sync::Garmin;
 
 struct App {
-    sc: Sidecar,
+    sc: Garmin,
     data: PathBuf,
     lock: tokio::sync::Mutex<()>,
 }
@@ -317,9 +317,13 @@ async fn main() -> Result<()> {
     let env: HashMap<String, String> = std::env::vars().collect();
     let data = PathBuf::from(env.get("RUNLAB_DATA").map(String::as_str).unwrap_or("./data"));
     std::fs::create_dir_all(&data)?;
+    if env.get("GARMIN_API_KEY").map_or(true, |k| k.len() < 32) {
+        tracing::warn!("GARMIN_API_KEY chybí nebo je kratší než 32 znaků, Garmin most požadavky odmítne");
+    }
     let app = Arc::new(App {
-        sc: Sidecar {
-            base: env.get("SIDECAR_URL").cloned().unwrap_or_else(|| "http://sidecar:8001".into()),
+        sc: Garmin {
+            base: env.get("GARMIN_URL").cloned().unwrap_or_else(|| "http://garmin-connect:8000".into()),
+            key: env.get("GARMIN_API_KEY").cloned().unwrap_or_default(),
             http: reqwest::Client::builder().timeout(StdDuration::from_secs(120)).build()?,
         },
         data,

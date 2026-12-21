@@ -6,17 +6,38 @@ analýza a plánování běží u mě.
 ## Architektura
 
 ```
-hodinky ⇄ Garmin Connect ⇄ sidecar (Python, garminconnect) ⇄ core (Rust) ⇄ prohlížeč
-                                                               │
-                                                     Parquet soubory (/data)
+hodinky ⇄ Garmin Connect ⇄ garmin-connect (Python most) ⇄ core (Rust) ⇄ prohlížeč
+                                     ⇅                        │
+                                    n8n               Parquet soubory (/data)
 ```
 
 | Část | Jazyk a knihovny | Úkol |
 |---|---|---|
-| `sidecar/` | Python 3.13, FastAPI, `garminconnect` | tenká vrstva, jen předává JSON z Garminu a zapisuje workouty |
+| `garmin/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
 | `core/` | Rust 2021, axum 0.8, tokio, reqwest (rustls), Polars 0.50 | sync, úložiště, analytika, web |
 
-Sidecar nemá žádnou logiku ani úložiště. Veškerá data a rozhodování jsou v Rustu.
+Most nemá žádnou logiku ani úložiště, jen hlídá vstupy a nepouští ven chyby Garminu (mohou obsahovat
+tokeny nebo URL). Veškerá data a rozhodování jsou v Rustu, integrace (Google, OpenAI, Gmail) v n8n.
+
+## Garmin most (`garmin/server.py`)
+
+Všechno kromě `/health` vyžaduje hlavičku `Authorization: Bearer <GARMIN_API_KEY>`.
+Odpověď je `{"data": …}`, chyba `{"error": "KÓD: popis"}` (`GARMIN_LOGIN_REQUIRED`, `GARMIN_RATE_LIMIT`, …).
+
+| Cesta | Kdo | Garmin metoda |
+|---|---|---|
+| `GET /activities?start&limit`, `GET /workouts?start&limit` | n8n | `get_activities`, `get_workouts` |
+| `GET /activities/{id}[/laps\|steps\|details\|hr-zones\|splits]` | n8n, runlab | detail aktivity |
+| `GET /workouts/{id}`, `GET /devices` | n8n | |
+| `GET /calendar?start&end` (max 90 dní) | n8n | `get_scheduled_workouts_by_period` |
+| `POST /workouts`, `PUT /workouts/{id}` (jen běh) | n8n | `upload_workout`, `update_workout` |
+| `POST /workouts/{id}/schedule`, `POST /workouts/{id}/push` | n8n | naplánování, odeslání do hodinek |
+| `PUT /calendar/{id}`, `DELETE /calendar/{id}` | n8n | přesun, zrušení naplánování |
+| `GET /activities/by-date?start&end` (max 366 dní) | runlab | `get_activities_by_date` |
+| `GET /wellness/{hrv\|rhr\|sleep\|readiness\|training-status\|max-metrics}?day` | runlab | denní zdraví |
+| `GET /wellness/body-battery?start&end` (max 31 dní), `GET /race-predictions` | runlab | |
+
+Mazání tréninků most záměrně nenabízí. Endpointy, které volá n8n, se nesmí měnit (hlídají je testy).
 
 ## Úložiště
 
@@ -54,37 +75,52 @@ Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují
 | Proměnná | Výchozí | Význam |
 |---|---|---|
 | `RUNLAB_DATA` | `./data` (v kontejneru `/data`) | složka s Parquet soubory |
-| `SIDECAR_URL` | `http://sidecar:8001` | adresa sidecaru |
+| `GARMIN_URL` | `http://garmin-connect:8000` | adresa Garmin mostu |
+| `GARMIN_API_KEY` | (povinné) | sdílený klíč mostu, aspoň 32 znaků, v `.env` |
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
 | `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu |
-| `GARMIN_TOKENSTORE` | `/data/tokens` | složka s Garmin tokeny (sidecar) |
+| `GARMINTOKENS` | `/data/tokens` | složka s Garmin tokenem (most) |
 
 ## Přihlášení a bezpečnost
 
 - Heslo ani MFA kód nejsou v kódu, v proměnných ani v obrazech. Jednorázově je zadáváš ručně
-  příkazem `python login.py`, uloží se jen token do `data/tokens`.
-- Sidecar nemá publikovaný port, dosáhne na něj jen `core` v compose síti.
+  příkazem `login.py`, uloží se jen token do `data/tokens`.
+- Most nemá publikovaný port, dosáhne na něj jen `core` a n8n přes síť `garmin-bridge`, a jen s klíčem.
 - Web nemá přihlášení. Patří jen do domácí sítě nebo za VPN, nevystavuj ho do internetu.
 
 ## Spuštění
 
 ```
+cp .env.example .env                                     # a nastav GARMIN_API_KEY
 mkdir -p data/tokens data/parquet
-docker compose run --rm -it sidecar python login.py     # jednorázově, zadáváš sám
+docker network create garmin-bridge                      # jen pokud ještě neexistuje
+docker compose run --rm -it garmin-connect /runtime/venv/bin/python /app/login.py   # jednorázově
 docker compose up -d --build
 ```
 
 Web: `http://nas:8080`. Hotové obrazy z Docker Hubu (amd64 i arm64): `<uživatel>/runlab-core` a
-`<uživatel>/runlab-sidecar`, v `docker-compose.yml` stačí nahradit `build:` za `image:`.
+`<uživatel>/runlab-garmin`, v `docker-compose.yml` stačí nahradit `build:` za `image:`.
+
+### Náhrada stávajícího kontejneru garmin-connect
+
+Na NASu dnes běží kontejner `garmin-connect` s ručně vloženým `server.py`. runlab ho nahrazuje
+stejnou službou (stejné jméno, port, cesty `/runtime/venv` a `/app`, stejný klíč), n8n se nemění.
+
+1. Do `.env` dej stejný `GARMIN_API_KEY`, jaký má starý kontejner (a credential „Garmin NAS“ v n8n).
+2. Do `data/tokens` zkopíruj obsah jeho svazku s tokenem (`garmin_tokens.json`), ať se nemusíš znovu přihlašovat.
+3. Starý kontejner zastav a odeber (jméno `garmin-connect` musí být volné), `docker compose up -d`, a v n8n spusť ručně workflow „plan do Garmin hodinek“
+   s `dryRun: true` v uzlu Nastaveni jako kontrolu (čte Garmin, nic nezapíše).
+4. Nefunguje-li to, nový zastav a starý znovu vytvoř ze stejného nastavení.
 
 ## CI
 
-`.github/workflows/docker.yml` staví oba obrazy nativně na amd64 i arm64 runneru a spojí je do jednoho
+`.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `garmin/`)
+a `cargo test` jádra. `.github/workflows/docker.yml` staví oba obrazy nativně na amd64 i arm64 runneru a spojí je do jednoho
 tagu (`latest`, krátký hash, `v*`). Potřebuje tajné hodnoty repozitáře `DOCKERHUB_USERNAME`
 a `DOCKERHUB_TOKEN` (přístupový token, ne heslo).
 
 ## Stav
 
-Hotovo: sync aktivit a zdraví, přehled týdnů a měsíců, seznam aktivit, `/api/volume`.
-Chybí: detail aktivity (splity, tep, zóny, mapa), převod plánu z tabulky do hodinek, odhad délky volného běhu.
+Hotovo: Garmin most sdílený s n8n, sync aktivit a zdraví, přehled týdnů a měsíců, seznam aktivit, `/api/volume`.
+Převod plánu z tabulky do hodinek dělá zatím n8n. Další kroky jsou v docs/ROADMAP.md.
 Parsování zdravotních dat je psané podle dokumentace a neověřené na skutečných odpovědích Garminu.

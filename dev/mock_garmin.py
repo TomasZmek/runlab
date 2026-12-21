@@ -1,11 +1,29 @@
-"""Falešný sidecar s vymyšlenými daty, jen pro lokální test Rust jádra."""
+"""Falešný Garmin most s vymyšlenými daty, jen pro lokální test Rust jádra.
+
+Napodobuje garmin/server.py: Bearer klíč a odpovědi zabalené do {"data": …}.
+"""
 import random
 from datetime import date, timedelta
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
 app = FastAPI()
 random.seed(1)
 
-@app.get("/activities")
+
+@app.middleware("http")
+async def wrap(request: Request, call_next):
+    if not request.headers.get("authorization", "").startswith("Bearer "):
+        return JSONResponse({"error": "UNAUTHORIZED"}, status_code=401)
+    resp = await call_next(request)
+    if resp.status_code != 200:
+        return resp
+    body = b"".join([c async for c in resp.body_iterator])
+    import json
+    return JSONResponse({"data": json.loads(body)})
+
+
+@app.get("/activities/by-date")
 def acts(start: str, end: str):
     s, e = date.fromisoformat(start), date.fromisoformat(end)
     out, d, i = [], s, 0

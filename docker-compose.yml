@@ -1,18 +1,31 @@
 services:
-  sidecar:
-    build: ./sidecar
+  # Jediný přístup ke Garminu pro runlab i n8n. Jméno garmin-connect a port 8000 musí zůstat,
+  # n8n workflow volají http://garmin-connect:8000.
+  garmin-connect:
+    build: ./garmin
+    container_name: garmin-connect
     restart: unless-stopped
+    environment:
+      GARMIN_API_KEY: ${GARMIN_API_KEY:?nastav GARMIN_API_KEY v .env}
     volumes:
-      - ./data/tokens:/data/tokens      # Garmin tokeny, vytvoří je jednorázově login.py
-    # záměrně bez publikovaného portu, je dostupný jen uvnitř compose sítě
+      - ./data/tokens:/data/tokens      # Garmin token, vytvoří ho jednorázově login.py
+    networks: [default, garmin-bridge]
+    # záměrně bez publikovaného portu
 
   core:
     build: ./core
     restart: unless-stopped
-    depends_on: [sidecar]
+    depends_on: [garmin-connect]
     ports:
       - "8080:8080"                     # jen domácí síť / VPN, nevystavuj do internetu
     volumes:
       - ./data/parquet:/data
     environment:
+      GARMIN_URL: http://garmin-connect:8000
+      GARMIN_API_KEY: ${GARMIN_API_KEY}
       SYNC_FROM: "2025-01-01"           # kam až stáhnout historii při prvním běhu
+
+networks:
+  # sdílená síť s n8n; pokud ještě neexistuje: docker network create garmin-bridge
+  garmin-bridge:
+    external: true

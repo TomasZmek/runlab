@@ -1,4 +1,7 @@
-"""Small Garmin bridge. Reads, plus writes limited to running workouts and their schedule."""
+"""Small Garmin bridge. Reads, plus writes limited to running workouts and their schedule.
+
+Jediny pristup ke Garminu pro n8n i runlab. Endpointy, ktere pouziva n8n, se nesmi menit.
+"""
 import hmac
 import json
 import logging
@@ -71,6 +74,38 @@ MAX_BODY_BYTES = 256 * 1024
 ID = r'[1-9]\d{0,19}'
 
 
+def date_range(query, max_days, label):
+    if set(query) != {'start', 'end'} or any(len(v) != 1 for v in query.values()):
+        raise RequestError(400, 'Pouzij start a end ve formatu YYYY-MM-DD.')
+    try:
+        start, end = date.fromisoformat(query['start'][0]), date.fromisoformat(query['end'][0])
+    except ValueError:
+        raise RequestError(400, 'Neplatne datum.') from None
+    if not 0 <= (end - start).days <= max_days:
+        raise RequestError(400, 'Rozsah ' + label + ' musi byt 0 az ' + str(max_days) + ' dni.')
+    return start.isoformat(), end.isoformat()
+
+
+def single_day(query):
+    if set(query) != {'day'} or len(query['day']) != 1:
+        raise RequestError(400, 'Pouzij day ve formatu YYYY-MM-DD.')
+    try:
+        return date.fromisoformat(query['day'][0]).isoformat()
+    except ValueError:
+        raise RequestError(400, 'Neplatne datum.') from None
+
+
+# Denni zdravotni metriky pro runlab: /wellness/<nazev>?day=YYYY-MM-DD
+WELLNESS_DAY = {
+    'hrv': 'get_hrv_data',
+    'rhr': 'get_rhr_day',
+    'sleep': 'get_sleep_data',
+    'readiness': 'get_training_readiness',
+    'training-status': 'get_training_status',
+    'max-metrics': 'get_max_metrics',
+}
+
+
 def checked_workout(body):
     if body.get('sportType', {}).get('sportTypeKey') != 'running':
         raise RequestError(400, 'Povolene jsou jen bezecke treninky.')
@@ -131,23 +166,26 @@ def handler_for(bridge, key):
                     result = bridge.call('get_activities' if path == '/activities' else 'get_workouts',
                                          start=integer(query, 'start', 0, 100000),
                                          limit=integer(query, 'limit', 20, 50))
-                elif re.fullmatch(r'/activities/[1-9]\d{0,19}(?:/(?:laps|steps|details|hr-zones))?', path):
+                elif path == '/activities/by-date':
+                    result = bridge.call('get_activities_by_date', *date_range(query, 366, 'aktivit'))
+                elif re.fullmatch(r'/activities/[1-9]\d{0,19}(?:/(?:laps|steps|details|hr-zones|splits))?', path):
                     parts = path.strip('/').split('/')
                     methods = {'laps': 'get_activity_laps', 'steps': 'get_activity_step_details',
-                               'details': 'get_activity_details', 'hr-zones': 'get_activity_hr_in_timezones'}
+                               'details': 'get_activity_details', 'hr-zones': 'get_activity_hr_in_timezones',
+                               'splits': 'get_activity_splits'}
                     result = bridge.call(methods[parts[2]] if len(parts) == 3 else 'get_activity', int(parts[1]))
                 elif re.fullmatch(r'/workouts/[1-9]\d{0,19}', path):
                     result = bridge.call('get_workout_by_id', int(path.rsplit('/', 1)[1]))
                 elif path == '/calendar':
-                    if set(query) != {'start', 'end'} or any(len(v) != 1 for v in query.values()):
-                        raise RequestError(400, 'Pouzij start a end ve formatu YYYY-MM-DD.')
-                    try:
-                        start, end = date.fromisoformat(query['start'][0]), date.fromisoformat(query['end'][0])
-                    except ValueError:
-                        raise RequestError(400, 'Neplatne datum.') from None
-                    if not 0 <= (end - start).days <= 90:
-                        raise RequestError(400, 'Rozsah kalendare musi byt 0 az 90 dni.')
-                    result = bridge.call('get_scheduled_workouts_by_period', start.isoformat(), end.isoformat())
+                    result = bridge.call('get_scheduled_workouts_by_period', *date_range(query, 90, 'kalendare'))
+                elif path.startswith('/wellness/') and path[10:] in WELLNESS_DAY:
+                    result = bridge.call(WELLNESS_DAY[path[10:]], single_day(query))
+                elif path == '/wellness/body-battery':
+                    result = bridge.call('get_body_battery', *date_range(query, 31, 'body battery'))
+                elif path == '/race-predictions':
+                    if query:
+                        raise RequestError(400, 'Bez parametru.')
+                    result = bridge.call('get_race_predictions')
                 else:
                     raise RequestError(404, 'NOT_FOUND')
                 self.reply(200, {'data': result})

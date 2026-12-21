@@ -13,8 +13,7 @@ dokud se to nevyplatí přesunout.
 - n8n „Garmin - rozbor behu do Notion“.
 
 ## Fáze 1: runlab jako úložiště a přehled (nic v n8n se nemění)
-- Garmin data přes existující `garmin-connect` místo vlastního sidecaru (jedno přihlášení).
-  Chybějící endpointy (zdraví, detaily aktivit) doplnit do `server.py`. Vlastní sidecar zrušit.
+- ✅ Garmin most převzatý do repozitáře (`garmin/`), sdílený s n8n, vlastní sidecar zrušen.
 - Import celé tabulky: nové n8n workflow jednou denně přečte všechny listy a pošle je na
   `POST /api/import/sheet` (token v hlavičce). runlab parsuje a ukládá do Parquet
   (`plan`, `profile`, `races`, `calendar`, `costs`). Formát listů: docs/sheet-format.md.

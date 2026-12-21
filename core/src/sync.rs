@@ -1,23 +1,31 @@
-//! Stahování dat ze sidecaru a převod do tabulek.
+//! Stahování dat z Garmin mostu (služba garmin/) a převod do tabulek.
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate};
 use polars::prelude::*;
 use serde_json::Value;
 
-pub struct Sidecar {
+/// Klient Garmin mostu. Most odpovídá `{"data": …}`, při chybě `{"error": "…"}`.
+pub struct Garmin {
     pub base: String,
+    pub key: String,
     pub http: reqwest::Client,
 }
 
-impl Sidecar {
+impl Garmin {
     pub async fn get(&self, path: &str) -> Result<Value> {
-        let r = self.http.get(format!("{}{}", self.base, path)).send().await?;
+        let r = self
+            .http
+            .get(format!("{}{}", self.base, path))
+            .bearer_auth(&self.key)
+            .send()
+            .await?;
         let status = r.status();
-        let body: Value = r.json().await.unwrap_or(Value::Null);
+        let mut body: Value = r.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
-            anyhow::bail!("sidecar {path}: {status} {body}");
+            let err = body.get("error").and_then(Value::as_str).unwrap_or("bez popisu");
+            anyhow::bail!("garmin {path}: {status} {err}");
         }
-        Ok(body)
+        Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null))
     }
 }
 
@@ -70,12 +78,12 @@ pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
 }
 
 /// Aktivity po 60denních oknech, ať odpověď Garminu zůstane malá.
-pub async fn fetch_activities(sc: &Sidecar, from: NaiveDate, to: NaiveDate) -> Result<DataFrame> {
+pub async fn fetch_activities(sc: &Garmin, from: NaiveDate, to: NaiveDate) -> Result<DataFrame> {
     let mut all: Vec<Value> = vec![];
     let mut cur = from;
     while cur <= to {
         let end = (cur + Duration::days(59)).min(to);
-        let v = sc.get(&format!("/activities?start={cur}&end={end}")).await?;
+        let v = sc.get(&format!("/activities/by-date?start={cur}&end={end}")).await?;
         all.extend(v.as_array().cloned().unwrap_or_default());
         cur = end + Duration::days(1);
     }
@@ -84,7 +92,7 @@ pub async fn fetch_activities(sc: &Sidecar, from: NaiveDate, to: NaiveDate) -> R
 
 /// Denní zdravotní metriky. Tvary JSON odpovědí Garminu nejsou garantované,
 /// proto vše čteme defenzivně a chybějící hodnoty zůstanou null.
-pub async fn fetch_wellness_day(sc: &Sidecar, day: NaiveDate) -> Result<DataFrame> {
+pub async fn fetch_wellness_day(sc: &Garmin, day: NaiveDate) -> Result<DataFrame> {
     let d = day.to_string();
     let hrv = sc.get(&format!("/wellness/hrv?day={d}")).await.unwrap_or(Value::Null);
     let rhr = sc.get(&format!("/wellness/rhr?day={d}")).await.unwrap_or(Value::Null);

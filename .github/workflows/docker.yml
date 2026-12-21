@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [runlab-core, runlab-sidecar]
+        image: [runlab-core, runlab-garmin]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -24,8 +24,8 @@ jobs:
             runner: ubuntu-24.04-arm
           - image: runlab-core
             context: ./core
-          - image: runlab-sidecar
-            context: ./sidecar
+          - image: runlab-garmin
+            context: ./garmin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        image: [runlab-core, runlab-sidecar]
+        image: [runlab-core, runlab-garmin]
     steps:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
