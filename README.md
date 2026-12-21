@@ -43,15 +43,21 @@ Mazání tréninků most záměrně nenabízí. Endpointy, které volá n8n, se 
 
 ## Úložiště
 
-Žádná SQL databáze. Každá tabulka je jeden Parquet soubor, zápis je atomický
+Žádná SQL databáze. Každá kanonická tabulka je jeden Parquet soubor, zápis je atomický
 (zapíše se `.tmp` a přejmenuje se) a sloučení jde podle klíče, novější řádek vyhrává.
+Schémata jsou v `crates/runlab-core/src/schema.rs` (popis v docs/BLUEPRINT.md kap. 5):
+`activities`, `activity_laps`, `health_daily`, `plan_entries`, `workouts`, `workout_status`, `races`,
+`calendar_blocks`, `profile`, `expenses`, `job_runs`.
 
-- `activities.parquet`: klíč `id`; sloupce `start`, `date`, `week`, `month`, `name`, `type`,
-  `distance_m`, `duration_s`, `avg_hr`, `max_hr`, `elevation_m`, `kcal`, `avg_speed`, `aerobic_te`
-- `wellness.parquet`: klíč `date`; sloupce `hrv_avg`, `rhr`, `sleep_s`, `sleep_score`, `readiness`, `bb_max`, `bb_min`
+- Každý záznam má `athlete_id` a `source` (modul nebo `manual`); `id` = `{source}:{external_id}`,
+  takže dva zdroje se nepřepisují. Zápis s neznámým sloupcem nebo prázdným klíčem se odmítne.
+- Stejný běh z více zdrojů se při zobrazení spáruje (start do 2 min, délka ±10 %) a ukáže se ze zdroje
+  s nejvyšší důvěrou; u zdraví se bere jeden zdroj na den.
+- Verze schémat jsou v `_meta.json`. Při startu se spustí migrace; data z doby před kanonickým modelem
+  (`activities.parquet` s číselným id, `wellness.parquet`) se převedou a původní soubory zůstanou jako
+  `*.v0.parquet`. Data z novější verze runlabu starší verze odmítne otevřít.
 
 Analytika (týdenní a měsíční objem) jsou lazy dotazy v Polars (`group_by`, `agg`, `sort`).
-Týden (`2026-W52`) a měsíc se počítají už při načtení, takže agregace jsou jen nad textovými klíči.
 
 ## Synchronizace
 
