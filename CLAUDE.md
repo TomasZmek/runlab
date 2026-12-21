@@ -21,6 +21,12 @@ cd core && RUNLAB_DATA=/tmp/runlab GARMIN_URL=http://127.0.0.1:8000 GARMIN_API_K
 ```
 Mock vrací vymyšlené aktivity a zdraví. Nové endpointy mostu doplňovat i do mocku.
 
+## Práce a evidence
+- Každá práce má issue na GitHubu (milníky = kroky z docs/BLUEPRINT.md kap. 9). Nová práce = nejdřív issue.
+- Commity odkazují issue (`#12`), uzavírá se přes `Closes #12` v PR nebo ručně s odkazem na commit.
+- Repozitář je **veřejný**: do issues, commitů a dokumentace nepatří osobní údaje, ID tabulky,
+  zdravotní data, platby ani skutečná tréninková data (testy jen se syntetickými daty).
+
 ## Repozitář
 Git repozitář je ve formátu SHA-256. `actions/checkout` ho neumí, workflow proto stahují kód ručně (`git init --object-format=sha256`).
 
