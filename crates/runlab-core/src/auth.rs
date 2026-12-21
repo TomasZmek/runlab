@@ -96,7 +96,8 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     let p = |s: &str| Some(s.to_string());
     match path {
         "/" | "/activities" | "/api/volume" => p("activities:read"),
-        "/ucet" | "/odhlasit" => None,
+        "/odhlasit" => None,
+        _ if path == "/ucet" || path.starts_with("/ucet/") => None,
         "/moduly" if read => p("modules:read"),
         "/joby" if read => p("jobs:read"),
         "/sync" => p("jobs:run"),
@@ -150,11 +151,31 @@ pub struct User {
     locked_until: i64,
     #[serde(default)]
     pub created: i64,
+    /// Tajemství TOTP (base32), je-li druhý faktor zapnutý.
+    #[serde(default)]
+    totp: Option<String>,
+    /// Tajemství čekající na potvrzení prvním kódem.
+    #[serde(default)]
+    totp_pending: Option<String>,
+    /// Poslední použitý krok TOTP (kód nejde použít dvakrát).
+    #[serde(default)]
+    totp_last: u64,
+    /// Otisky nepoužitých záložních kódů.
+    #[serde(default)]
+    backup: Vec<String>,
 }
 
 impl User {
     pub fn locked(&self) -> bool {
         self.locked_until > now()
+    }
+
+    pub fn has_totp(&self) -> bool {
+        self.totp.is_some()
+    }
+
+    pub fn backup_left(&self) -> usize {
+        self.backup.len()
     }
 }
 
@@ -268,13 +289,26 @@ pub enum LoginError {
     Locked,
     Blocked,
     TooManyAttempts,
+    /// Heslo sedí, chybí druhý faktor; nese jednorázový lístek pro krok s kódem.
+    SecondFactor(String),
 }
+
+/// Rozpracované přihlášení čekající na kód TOTP.
+struct Ticket {
+    user: String,
+    expires: i64,
+    attempts: u32,
+}
+
+const TICKET_SECS: i64 = 5 * 60;
+const BACKUP_CODES: usize = 10;
 
 pub struct Auth {
     users: JsonFile<Vec<User>>,
     sessions: JsonFile<HashMap<String, Session>>,
     setup_code: Mutex<Option<String>>,
     ip_failures: Mutex<HashMap<String, (u32, i64)>>,
+    tickets: Mutex<HashMap<String, Ticket>>,
 }
 
 impl Auth {
@@ -291,6 +325,7 @@ impl Auth {
             sessions: JsonFile::new(dir.join("sessions.json")),
             setup_code: Mutex::new(None),
             ip_failures: Mutex::new(HashMap::new()),
+            tickets: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -331,7 +366,19 @@ impl Auth {
             if users.iter().any(|u| u.name == name) {
                 bail!("uživatel {name} už existuje");
             }
-            users.push(User { name: name.into(), password: hash, role, active: true, failed: 0, locked_until: 0, created: now() });
+            users.push(User {
+                name: name.into(),
+                password: hash,
+                role,
+                active: true,
+                failed: 0,
+                locked_until: 0,
+                created: now(),
+                totp: None,
+                totp_pending: None,
+                totp_last: 0,
+                backup: vec![],
+            });
             Ok(())
         })
     }
@@ -397,20 +444,52 @@ impl Auth {
         })
     }
 
+    fn ip_blocked(&self, ip: &str, t: i64) -> bool {
+        let mut f = self.ip_failures.lock().unwrap();
+        f.retain(|_, (_, since)| t - *since < LOCK_SECS);
+        f.get(ip).is_some_and(|(n, _)| *n >= IP_MAX_FAILED)
+    }
+
+    fn ip_failed(&self, ip: &str, t: i64) {
+        self.ip_failures.lock().unwrap().entry(ip.to_string()).or_insert((0, t)).0 += 1;
+    }
+
+    /// Neúspěch u účtu: po `MAX_FAILED` pokusech dočasný zámek.
+    fn user_failed(&self, name: &str, t: i64) {
+        let _ = self.users.update(|users| {
+            if let Some(u) = users.iter_mut().find(|u| u.name == name) {
+                u.failed += 1;
+                if u.failed >= MAX_FAILED {
+                    u.failed = 0;
+                    u.locked_until = t + LOCK_SECS;
+                }
+            }
+            Ok(())
+        });
+    }
+
+    fn new_session(&self, user: &str, t: i64) -> Result<String, LoginError> {
+        let token = random_hex(32);
+        let session = Session { user: user.to_string(), csrf: random_hex(16), created: t };
+        self.sessions
+            .update(|s| {
+                s.retain(|_, v| t - v.created < SESSION_SECS);
+                s.insert(digest(&token), session);
+                Ok(())
+            })
+            .map_err(|_| LoginError::Invalid)?;
+        Ok(token)
+    }
+
     /// Přihlášení; při úspěchu vrátí token relace (do cookie, uloží se jen jeho otisk).
+    /// Má-li účet druhý faktor, vrátí `LoginError::SecondFactor(lístek)` pro [`Auth::login_second`].
     pub fn login(&self, name: &str, password: &str, ip: &str) -> Result<String, LoginError> {
         let t = now();
-        {
-            let mut f = self.ip_failures.lock().unwrap();
-            f.retain(|_, (_, since)| t - *since < LOCK_SECS);
-            if f.get(ip).is_some_and(|(n, _)| *n >= IP_MAX_FAILED) {
-                return Err(LoginError::TooManyAttempts);
-            }
+        if self.ip_blocked(ip, t) {
+            return Err(LoginError::TooManyAttempts);
         }
         let fail = |e: LoginError| {
-            let mut f = self.ip_failures.lock().unwrap();
-            let entry = f.entry(ip.to_string()).or_insert((0, t));
-            entry.0 += 1;
+            self.ip_failed(ip, t);
             Err(e)
         };
         let users = self.users.load().map_err(|_| LoginError::Invalid)?;
@@ -422,16 +501,7 @@ impl Auth {
             return fail(LoginError::Locked);
         }
         if !verify_password(password, &user.password) {
-            let _ = self.users.update(|users| {
-                if let Some(u) = users.iter_mut().find(|u| u.name == name) {
-                    u.failed += 1;
-                    if u.failed >= MAX_FAILED {
-                        u.failed = 0;
-                        u.locked_until = t + LOCK_SECS;
-                    }
-                }
-                Ok(())
-            });
+            self.user_failed(name, t);
             return fail(LoginError::Invalid);
         }
         if !user.active {
@@ -445,16 +515,119 @@ impl Auth {
                 Ok(())
             });
         }
-        let token = random_hex(32);
-        let session = Session { user: user.name, csrf: random_hex(16), created: t };
-        self.sessions
-            .update(|s| {
-                s.retain(|_, v| t - v.created < SESSION_SECS);
-                s.insert(digest(&token), session);
-                Ok(())
+        if user.has_totp() {
+            let ticket = random_hex(24);
+            let mut tk = self.tickets.lock().unwrap();
+            tk.retain(|_, v| v.expires > t);
+            tk.insert(digest(&ticket), Ticket { user: user.name, expires: t + TICKET_SECS, attempts: 0 });
+            return Err(LoginError::SecondFactor(ticket));
+        }
+        self.new_session(&user.name, t)
+    }
+
+    /// Druhý krok přihlášení: kód z aplikace, nebo jednorázový záložní kód.
+    pub fn login_second(&self, ticket: &str, code: &str, ip: &str) -> Result<String, LoginError> {
+        let t = now();
+        if self.ip_blocked(ip, t) {
+            return Err(LoginError::TooManyAttempts);
+        }
+        let key = digest(ticket);
+        let name = {
+            let mut tk = self.tickets.lock().unwrap();
+            tk.retain(|_, v| v.expires > t);
+            match tk.get_mut(&key) {
+                Some(v) if v.attempts < MAX_FAILED => {
+                    v.attempts += 1;
+                    v.user.clone()
+                }
+                _ => {
+                    tk.remove(&key);
+                    return Err(LoginError::Invalid);
+                }
+            }
+        };
+        let code = code.trim();
+        let ok = self
+            .users
+            .update(|users| {
+                let Some(u) = users.iter_mut().find(|u| u.name == name && u.active && !u.locked()) else { return Ok(false) };
+                if let Some(step) = u.totp.as_deref().and_then(|s| crate::totp::verify(s, code, t, u.totp_last)) {
+                    u.totp_last = step;
+                    return Ok(true);
+                }
+                let d = digest(&code.replace(['-', ' '], "").to_ascii_lowercase());
+                if let Some(i) = u.backup.iter().position(|b| constant_eq(b, &d)) {
+                    u.backup.remove(i);
+                    return Ok(true);
+                }
+                Ok(false)
             })
-            .map_err(|_| LoginError::Invalid)?;
-        Ok(token)
+            .unwrap_or(false);
+        if !ok {
+            self.user_failed(&name, t);
+            self.ip_failed(ip, t);
+            return Err(LoginError::Invalid);
+        }
+        self.tickets.lock().unwrap().remove(&key);
+        self.new_session(&name, t)
+    }
+
+    fn update_pending_cancel(&self, name: &str) -> Result<()> {
+        self.users.update(|users| {
+            if let Some(u) = users.iter_mut().find(|u| u.name == name) {
+                u.totp_pending = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// Začátek zapnutí druhého faktoru: nové tajemství čeká na potvrzení kódem.
+    pub fn totp_begin(&self, name: &str) -> Result<String> {
+        let secret = crate::totp::generate_secret();
+        self.users.update(|users| {
+            let u = users.iter_mut().find(|u| u.name == name).ok_or_else(|| anyhow!("neznámý uživatel"))?;
+            u.totp_pending = Some(secret.clone());
+            Ok(())
+        })?;
+        Ok(secret)
+    }
+
+    pub fn totp_pending(&self, name: &str) -> Option<String> {
+        self.users.load().ok()?.into_iter().find(|u| u.name == name)?.totp_pending
+    }
+
+    /// Potvrzení prvním kódem: druhý faktor se zapne a vrátí se záložní kódy (ukázat jednou).
+    pub fn totp_confirm(&self, name: &str, code: &str) -> Result<Vec<String>> {
+        let codes: Vec<String> = (0..BACKUP_CODES).map(|_| random_readable(10).to_ascii_lowercase()).collect();
+        let hashes: Vec<String> = codes.iter().map(|c| digest(c)).collect();
+        self.users.update(|users| {
+            let u = users.iter_mut().find(|u| u.name == name).ok_or_else(|| anyhow!("neznámý uživatel"))?;
+            let pending = u.totp_pending.clone().ok_or_else(|| anyhow!("nejdřív zahaj zapnutí druhého faktoru"))?;
+            let step = crate::totp::verify(&pending, code, now(), 0).ok_or_else(|| anyhow!("kód nesouhlasí, zkontroluj čas v telefonu"))?;
+            u.totp = Some(pending);
+            u.totp_pending = None;
+            u.totp_last = step;
+            u.backup = hashes;
+            Ok(())
+        })?;
+        Ok(codes.iter().map(|c| format!("{}-{}", &c[..5], &c[5..])).collect())
+    }
+
+    /// Vypnutí druhého faktoru. Vlastní účet potvrzuje heslem, správce a příkaz v kontejneru bez něj.
+    pub fn totp_disable(&self, name: &str, password: Option<&str>) -> Result<()> {
+        self.users.update(|users| {
+            let u = users.iter_mut().find(|u| u.name == name).ok_or_else(|| anyhow!("neznámý uživatel {name}"))?;
+            if let Some(pw) = password {
+                if !verify_password(pw, &u.password) {
+                    bail!("heslo nesouhlasí");
+                }
+            }
+            u.totp = None;
+            u.totp_pending = None;
+            u.totp_last = 0;
+            u.backup.clear();
+            Ok(())
+        })
     }
 
     pub fn logout(&self, token: &str) {
@@ -521,7 +694,7 @@ fn forbidden(msg: &str) -> Response {
         .into_response()
 }
 
-const PUBLIC: &[&str] = &["/login", "/prvni-spusteni", "/health"];
+const PUBLIC: &[&str] = &["/login", "/login/kod", "/prvni-spusteni", "/health"];
 
 /// Vykreslí stránku s menu aplikace (typicky `Runtime::page`).
 pub type PageFn = Arc<dyn Fn(&str, String) -> Html<String> + Send + Sync>;
@@ -551,9 +724,11 @@ pub fn protect(auth: Arc<Auth>, page: PageFn, app: Router) -> Router {
     let cx = Arc::new(Ctx { auth, page });
     let public = Router::new()
         .route("/login", get(login_page).post(login_submit))
+        .route("/login/kod", post(login_code))
         .route("/prvni-spusteni", get(setup_page).post(setup_submit))
         .route("/odhlasit", post(logout))
         .route("/ucet", get(account_page).post(account_submit))
+        .route("/ucet/2fa", post(account_2fa))
         .route("/uzivatele", get(users_page).post(user_create))
         .route("/uzivatele/{name}/{action}", post(user_action))
         .with_state(cx.clone());
@@ -671,24 +846,61 @@ async fn login_submit(State(auth): State<Arc<Ctx>>, req: Request) -> Response {
     };
     let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
     let next = safe_next(f.get("next").map(String::as_str));
-    match auth.login(get("name").trim(), get("password"), &ip) {
+    let res = auth.login(get("name").trim(), get("password"), &ip);
+    login_result(res, &next, secure, false).await
+}
+
+/// Druhý krok: kód z aplikace k lístku z prvního kroku.
+async fn login_code(State(auth): State<Arc<Ctx>>, req: Request) -> Response {
+    let ip = client_ip(&req);
+    let secure = https(req.headers());
+    let Ok(Form(f)) = Form::<BTreeMap<String, String>>::from_request_ext(req).await else {
+        return (StatusCode::BAD_REQUEST, "chybný formulář").into_response();
+    };
+    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
+    let next = safe_next(f.get("next").map(String::as_str));
+    let res = auth.login_second(get("ticket"), get("code"), &ip);
+    login_result(res, &next, secure, true).await
+}
+
+async fn login_result(res: Result<String, LoginError>, next: &str, secure: bool, second: bool) -> Response {
+    match res {
         Ok(token) => {
-            let mut r = Redirect::to(&next).into_response();
+            let mut r = Redirect::to(next).into_response();
             r.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, SESSION_SECS, secure));
             r
         }
+        Err(LoginError::SecondFactor(ticket)) => code_form(&ticket, next, None).into_response(),
         Err(e) => {
             // zpomalení každého neúspěchu
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let msg = match e {
+                LoginError::Invalid if second => "Kód nesouhlasí nebo přihlášení vypršelo. Přihlas se znovu.",
                 LoginError::Invalid => "Špatné jméno nebo heslo.",
                 LoginError::Locked => "Účet je po opakovaných pokusech dočasně zablokovaný, zkus to za 15 minut.",
                 LoginError::Blocked => "Účet je zablokovaný.",
                 LoginError::TooManyAttempts => "Příliš mnoho neúspěšných pokusů, zkus to za 15 minut.",
+                LoginError::SecondFactor(_) => unreachable!(),
             };
-            (StatusCode::UNAUTHORIZED, login_form(&next, Some(msg))).into_response()
+            (StatusCode::UNAUTHORIZED, login_form(next, Some(msg))).into_response()
         }
     }
+}
+
+fn code_form(ticket: &str, next: &str, msg: Option<&str>) -> Html<String> {
+    let msg = msg.map(|m| format!("<p class=\"err\">{}</p>", esc(m))).unwrap_or_default();
+    auth_page(
+        "Ověřovací kód",
+        format!(
+            "<h2>Ověřovací kód</h2>{msg}<form method=\"post\" action=\"/login/kod\">\
+             <input type=\"hidden\" name=\"ticket\" value=\"{}\"><input type=\"hidden\" name=\"next\" value=\"{}\">\
+             <p><label>Kód z aplikace (6 číslic) nebo záložní kód<br>\
+             <input name=\"code\" autocomplete=\"one-time-code\" inputmode=\"numeric\" autofocus required></label></p>\
+             <p><button>Ověřit</button></p></form>",
+            esc(ticket),
+            esc(next)
+        ),
+    )
 }
 
 trait FromRequestExt: Sized {
@@ -759,8 +971,45 @@ async fn account_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
 }
 
 fn account_view(cx: &Ctx, msg: Option<(&str, bool)>) -> Html<String> {
+    account_view_with(cx, msg, "")
+}
+
+/// Sekce druhého faktoru na stránce Účet.
+fn twofa_section(cx: &Ctx, name: &str) -> String {
+    let user = cx.users().unwrap_or_default().into_iter().find(|u| u.name == name);
+    let Some(user) = user else { return String::new() };
+    let mut b = String::from("<h3>Druhý faktor (TOTP)</h3>");
+    if user.has_totp() {
+        b += &format!(
+            "<p class=\"ok\">Zapnutý. Zbývá {} záložních kódů.</p>\
+             <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"off\">\
+             <p><label>Heslo pro vypnutí<br><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label></p>\
+             <p><button>Vypnout druhý faktor</button></p></form>",
+            user.backup_left()
+        );
+    } else if let Some(secret) = user.totp_pending.as_deref() {
+        let uri = crate::totp::otpauth_uri("runlab", name, secret);
+        b += &format!(
+            "<p>Naskenuj QR kód v aplikaci (Aegis, Google Authenticator, 1Password, Bitwarden…) a opiš kód, který ukáže.</p>\
+             <div style=\"max-width:220px\">{}</div><p class=\"mut\">Ruční zadání: <code>{}</code></p>\
+             <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"confirm\">\
+             <p><label>Kód z aplikace<br><input name=\"code\" autocomplete=\"one-time-code\" inputmode=\"numeric\" required></label></p>\
+             <p><button>Zapnout</button></p></form>\
+             <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"cancel\"><button>Zrušit</button></form>",
+            crate::totp::qr_svg(&uri),
+            esc(secret)
+        );
+    } else {
+        b += "<p class=\"mut\">Vypnutý. Po zapnutí bude přihlášení chtít i kód z aplikace v telefonu.</p>\
+              <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"start\"><button>Zapnout druhý faktor</button></form>";
+    }
+    b
+}
+
+fn account_view_with(cx: &Ctx, msg: Option<(&str, bool)>, extra: &str) -> Html<String> {
     let u = current().map(|u| (u.name, u.role.label())).unwrap_or_default();
     let msg = msg.map(|(m, ok)| format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(m))).unwrap_or_default();
+    let twofa = twofa_section(cx, &u.0);
     cx.page(
         "Účet",
         format!(
@@ -770,11 +1019,36 @@ fn account_view(cx: &Ctx, msg: Option<(&str, bool)>) -> Html<String> {
              <p><label>Nové heslo (aspoň {MIN_PASSWORD} znaků)<br><input name=\"new\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
              <p><label>Nové heslo znovu<br><input name=\"new2\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
              <p><button>Změnit heslo</button></p></form>\
-             <p class=\"mut\">Po změně hesla se odhlásí všechna zařízení.</p>",
+             <p class=\"mut\">Po změně hesla se odhlásí všechna zařízení.</p>{twofa}",
             esc(&u.0),
             u.1
-        ),
+        ) + extra,
     )
+}
+
+async fn account_2fa(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
+    let Some(u) = current() else { return Redirect::to("/login").into_response() };
+    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
+    let res: Result<(String, String)> = match get("action") {
+        "start" => auth.totp_begin(&u.name).map(|_| (String::new(), String::new())),
+        "cancel" => auth.update_pending_cancel(&u.name).map(|_| ("Zapnutí zrušeno.".into(), String::new())),
+        "confirm" => auth.totp_confirm(&u.name, get("code")).map(|codes| {
+            let list: String = codes.iter().map(|c| format!("<li><code>{c}</code></li>")).collect();
+            (
+                "Druhý faktor je zapnutý.".into(),
+                format!(
+                    "<h3>Záložní kódy</h3><p>Ulož si je (každý platí jednou, když nemáš telefon). Ukazují se jen teď.</p><ul>{list}</ul>"
+                ),
+            )
+        }),
+        "off" => auth.totp_disable(&u.name, Some(get("password"))).map(|_| ("Druhý faktor je vypnutý.".into(), String::new())),
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    match res {
+        Ok((m, extra)) if m.is_empty() => account_view_with(&auth, None, &extra).into_response(),
+        Ok((m, extra)) => account_view_with(&auth, Some((&m, true)), &extra).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, account_view(&auth, Some((&format!("{e:#}"), false)))).into_response(),
+    }
 }
 
 async fn account_submit(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
@@ -806,7 +1080,7 @@ fn users_view(auth: &Ctx, msg: Option<(String, bool)>) -> Html<String> {
     if let Some((m, ok)) = msg {
         b += &format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(&m));
     }
-    b += "<table><tr><th class=\"l\">Jméno</th><th class=\"l\">Role</th><th class=\"l\">Stav</th><th></th></tr>";
+    b += "<table><tr><th class=\"l\">Jméno</th><th class=\"l\">Role</th><th class=\"l\">Stav</th><th class=\"l\">2FA</th><th></th></tr>";
     for u in auth.users().unwrap_or_default() {
         let n = esc(&u.name);
         let state = if !u.active {
@@ -819,12 +1093,18 @@ fn users_view(auth: &Ctx, msg: Option<(String, bool)>) -> Html<String> {
         let toggle = if u.active { ("zablokovat", "Zablokovat") } else { ("odblokovat", "Odblokovat") };
         b += &format!(
             "<tr><td class=\"l\">{n}</td><td class=\"l\"><form method=\"post\" action=\"/uzivatele/{n}/role\" style=\"display:inline\">{} <button>Uložit</button></form></td>\
-             <td class=\"l\">{state}</td><td>\
+             <td class=\"l\">{state}</td><td class=\"l\">{}</td><td>\
              <form method=\"post\" action=\"/uzivatele/{n}/{}\" style=\"display:inline\"><button>{}</button></form> \
-             <form method=\"post\" action=\"/uzivatele/{n}/heslo\" style=\"display:inline\"><button>Nové heslo</button></form></td></tr>",
+             <form method=\"post\" action=\"/uzivatele/{n}/heslo\" style=\"display:inline\"><button>Nové heslo</button></form>{}</td></tr>",
             role_select("role", u.role),
+            if u.has_totp() { "zapnutý" } else { "–" },
             toggle.0,
-            toggle.1
+            toggle.1,
+            if u.has_totp() {
+                format!(" <form method=\"post\" action=\"/uzivatele/{n}/2fa-vypnout\" style=\"display:inline\"><button>Vypnout 2FA</button></form>")
+            } else {
+                String::new()
+            }
         );
     }
     b += "</table><h3>Nový uživatel</h3><form method=\"post\" action=\"/uzivatele\">\
@@ -866,6 +1146,7 @@ async fn user_action(
             .map(|_| format!("Role uživatele {name} uložena.")),
         "zablokovat" => auth.update_user(&name, None, Some(false)).map(|_| format!("Uživatel {name} zablokován a odhlášen.")),
         "odblokovat" => auth.update_user(&name, None, Some(true)).map(|_| format!("Uživatel {name} odblokován.")),
+        "2fa-vypnout" => auth.totp_disable(&name, None).map(|_| format!("Druhý faktor uživatele {name} vypnut.")),
         "heslo" => auth
             .reset_password(&name)
             .map(|pw| format!("Nové heslo pro {name}: {pw} (ukazuje se jen teď, předej ho a nech změnit na stránce Účet).")),
@@ -955,6 +1236,66 @@ mod tests {
         assert!(a.update_user("admin", Some(Role::Viewer), None).is_err());
         a.update_user("divak", None, Some(false)).unwrap();
         assert_eq!(a.login("divak", &pw, "3.3.3.3"), Err(LoginError::Blocked));
+    }
+
+    #[test]
+    fn druhy_faktor() {
+        let dir = TempDir::new("auth-2fa");
+        let a = Auth::open(&dir.0.join("auth")).unwrap();
+        a.create_user("tomas", "dlouhe-heslo-1", Role::Admin).unwrap();
+        let secret = a.totp_begin("tomas").unwrap();
+        assert!(a.totp_confirm("tomas", "abcdef").is_err());
+        let code = crate::totp::code_for(&secret, now()).unwrap();
+        let backups = a.totp_confirm("tomas", &code).unwrap();
+        assert_eq!(backups.len(), BACKUP_CODES);
+        let raw = std::fs::read_to_string(dir.0.join("auth/users.json")).unwrap();
+        assert!(!raw.contains(&backups[0]), "záložní kódy jen jako otisk");
+
+        // heslo samo nestačí; stejný kód podruhé neprojde
+        let Err(LoginError::SecondFactor(t1)) = a.login("tomas", "dlouhe-heslo-1", "1.1.1.1") else { panic!("chci druhý faktor") };
+        assert_eq!(a.login_second(&t1, &code, "1.1.1.1"), Err(LoginError::Invalid));
+        let next = crate::totp::code_for(&secret, now() + 30).unwrap();
+        assert!(a.login_second(&t1, &next, "1.1.1.1").is_ok());
+        assert_eq!(a.login_second(&t1, &next, "1.1.1.1"), Err(LoginError::Invalid), "lístek je jednorázový");
+
+        // záložní kód platí jednou (i s pomlčkou a velkými písmeny)
+        let Err(LoginError::SecondFactor(t2)) = a.login("tomas", "dlouhe-heslo-1", "1.1.1.1") else { panic!() };
+        assert!(a.login_second(&t2, &backups[0].to_uppercase(), "1.1.1.1").is_ok());
+        let Err(LoginError::SecondFactor(t3)) = a.login("tomas", "dlouhe-heslo-1", "1.1.1.1") else { panic!() };
+        assert_eq!(a.login_second(&t3, &backups[0], "1.1.1.1"), Err(LoginError::Invalid));
+
+        // po MAX_FAILED špatných kódech lístek propadne
+        for _ in 1..MAX_FAILED {
+            let _ = a.login_second(&t3, "000000", "1.1.1.1");
+        }
+        assert_eq!(a.login_second(&t3, &backups[1], "1.1.1.1"), Err(LoginError::Invalid));
+        // špatné kódy se počítají do zámku účtu (hádání kódu)
+        assert_eq!(a.login("tomas", "dlouhe-heslo-1", "1.1.1.1"), Err(LoginError::Locked));
+        a.update_user("tomas", None, Some(true)).unwrap(); // správce odemkne
+
+        // vypnutí chce heslo
+        assert!(a.totp_disable("tomas", Some("spatne")).is_err());
+        a.totp_disable("tomas", Some("dlouhe-heslo-1")).unwrap();
+        assert!(a.login("tomas", "dlouhe-heslo-1", "1.1.1.1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn prihlaseni_s_kodem_pres_web() {
+        let dir = TempDir::new("auth-2fa-web");
+        let a = Auth::open(&dir.0.join("auth")).unwrap();
+        a.create_user("tomas", "dlouhe-heslo-1", Role::Admin).unwrap();
+        let secret = a.totp_begin("tomas").unwrap();
+        a.totp_confirm("tomas", &crate::totp::code_for(&secret, now()).unwrap()).unwrap();
+        let app = app(&a);
+        let r = send(&app, "POST", "/login", None, Some("name=tomas&password=dlouhe-heslo-1&next=%2F")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(r.headers().get(header::SET_COOKIE).is_none(), "bez kódu žádná relace");
+        let html = text(r).await;
+        let ticket = html.split("name=\"ticket\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let code = crate::totp::code_for(&secret, now() + 30).unwrap();
+        let r = send(&app, "POST", "/login/kod", None, Some(&format!("ticket={ticket}&code={code}&next=%2F"))).await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert!(r.headers()[header::SET_COOKIE].to_str().unwrap().contains(COOKIE));
     }
 
     #[test]

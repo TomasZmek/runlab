@@ -79,7 +79,10 @@ Při prvním startu runlab vypíše do logu kontejneru `runlab` řádek
 `první spuštění: … jednorázový kód: XXXXXXXXXXXX`. Otevři `http://<nas>:8080`, zadej kód a vytvoř
 správce. Další účty (třeba trenérku jen pro čtení) přidáš na stránce Uživatelé.
 
+Doporučený druhý faktor zapneš na stránce Účet (QR kód pro aplikaci v telefonu, záložní kódy si ulož).
+
 Zapomenuté heslo: terminál do kontejneru `runlab` a `runlab admin reset-password <jméno>`.
+Ztracený telefon (a žádný záložní kód): `runlab admin disable-2fa <jméno>`.
 
 ## Zabezpečení
 

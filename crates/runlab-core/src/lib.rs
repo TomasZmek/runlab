@@ -9,4 +9,5 @@ pub mod runtime;
 pub mod schema;
 pub mod settings;
 pub mod store;
+pub mod totp;
 pub mod web;

@@ -247,15 +247,21 @@ fn admin(args: &[String]) -> Result<()> {
             println!("Všechna jeho přihlášení byla zrušena. Po přihlášení si heslo změň na stránce Účet.");
             Ok(())
         }
+        [cmd, name] if cmd == "disable-2fa" => {
+            let auth = runlab_core::auth::Auth::open(&data_dir().join("auth"))?;
+            auth.totp_disable(name, None)?;
+            println!("Druhý faktor uživatele {name} je vypnutý (ztracený telefon). Znovu ho zapne na stránce Účet.");
+            Ok(())
+        }
         [cmd] if cmd == "users" => {
             let auth = runlab_core::auth::Auth::open(&data_dir().join("auth"))?;
             for u in auth.users()? {
                 let state = if !u.active { "zablokovaný" } else if u.locked() { "dočasně zamčený" } else { "aktivní" };
-                println!("{}\t{}\t{state}", u.name, u.role.as_str());
+                println!("{}\t{}\t{state}\t2FA: {}", u.name, u.role.as_str(), if u.has_totp() { "ano" } else { "ne" });
             }
             Ok(())
         }
-        _ => anyhow::bail!("použití: runlab admin reset-password <jméno> | runlab admin users"),
+        _ => anyhow::bail!("použití: runlab admin reset-password <jméno> | disable-2fa <jméno> | users"),
     }
 }
 
