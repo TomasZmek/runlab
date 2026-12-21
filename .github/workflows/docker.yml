@@ -1,13 +1,15 @@
 name: docker
 
+# Vydání: tag v* (z main) postaví oba obrazy pro amd64 i arm64 a publikuje je na ghcr.io.
+# Žádné tajné hodnoty, stačí GITHUB_TOKEN s oprávněním packages: write.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
-env:
-  REGISTRY_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build:
@@ -40,18 +42,24 @@ jobs:
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_REF"
           git checkout -q FETCH_HEAD
+      # ghcr.io chce jméno malými písmeny
+      - name: Jméno obrazu
+        id: img
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           push: true
+          provenance: false
           platforms: linux/${{ matrix.arch }}
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:${{ github.sha }}-${{ matrix.arch }}
+          tags: ${{ steps.img.outputs.name }}:${{ github.sha }}-${{ matrix.arch }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
 
@@ -65,11 +73,13 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - name: Spojit amd64 a arm64 do jednoho tagu
         run: |
-          IMG=${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}
-          TAGS="-t $IMG:latest -t $IMG:${GITHUB_SHA::7}"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then TAGS="$TAGS -t $IMG:${GITHUB_REF_NAME}"; fi
+          IMG=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.image }}
+          TAGS="-t $IMG:${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then TAGS="$TAGS -t $IMG:${GITHUB_REF_NAME} -t $IMG:latest"; fi
           docker buildx imagetools create $TAGS $IMG:${GITHUB_SHA}-amd64 $IMG:${GITHUB_SHA}-arm64
+          docker buildx imagetools inspect $IMG:${GITHUB_SHA::7}

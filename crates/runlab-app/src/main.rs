@@ -219,8 +219,29 @@ async fn api_volume(State(app): State<Shared>, Query(q): Query<VolQ>) -> Result<
     Ok(Json(serde_json::json!(rows)))
 }
 
+/// `runlab healthcheck`: pro HEALTHCHECK v Dockerfile (obraz nemá curl). Zeptá se vlastního `/health`.
+fn healthcheck() -> Result<()> {
+    use std::io::{Read, Write};
+    let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let port = bind.rsplit(':').next().unwrap_or("8080");
+    let mut s = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(4)))?;
+    s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp)?;
+    anyhow::ensure!(resp.starts_with("HTTP/1.0 200") || resp.starts_with("HTTP/1.1 200"), "neočekávaná odpověď");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        return healthcheck();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
     let env: HashMap<String, String> = std::env::vars().collect();
     let data = PathBuf::from(env.get("RUNLAB_DATA").map(String::as_str).unwrap_or("./data"));
