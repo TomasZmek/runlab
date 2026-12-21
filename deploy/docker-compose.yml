@@ -1,0 +1,75 @@
+# runlab na NASu z hotových obrazů (ghcr.io, amd64 i arm64).
+#
+# Nastavení je v .env vedle tohoto souboru (vzor: .env.example), v Dockhandu v proměnných stacku.
+# Do tohoto souboru nepiš klíče ani cesty, ty patří do .env.
+#
+#   docker compose --env-file .env up -d        # spuštění / aktualizace po změně RUNLAB_VERSION
+#   docker compose logs -f                      # logy
+#
+# Návod včetně náhrady starého kontejneru garmin-connect: deploy/README.md
+
+name: runlab
+
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # Garmin most: jediné přihlášení ke Garminu pro runlab i n8n.
+  # Jméno garmin-connect a port 8000 musí zůstat, n8n volá http://garmin-connect:8000.
+  garmin-connect:
+    image: ghcr.io/tomaszmek/runlab-garmin:${RUNLAB_VERSION:-v0.1.0}
+    container_name: garmin-connect
+    restart: unless-stopped
+    environment:
+      GARMIN_API_KEY: ${GARMIN_API_KEY:?nastav GARMIN_API_KEY (stejný jako má n8n)}
+      GARMINTOKENS: ${GARMINTOKENS:-/data/tokens}
+      TZ: ${TZ:-Europe/Prague}
+    volumes:
+      - ${GARMIN_TOKENS_DIR:?nastav GARMIN_TOKENS_DIR (složka s Garmin tokenem)}:/data/tokens
+    networks: [runlab, garmin-bridge]
+    # port záměrně nepublikujeme: most je jen pro runlab a n8n ve sdílené síti
+    healthcheck:
+      test: ["CMD", "/runtime/venv/bin/python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt: [no-new-privileges:true]
+    logging: *logs
+
+  # runlab: web, úložiště (Parquet) a moduly.
+  runlab:
+    image: ghcr.io/tomaszmek/runlab-core:${RUNLAB_VERSION:-v0.1.0}
+    container_name: runlab
+    restart: unless-stopped
+    depends_on:
+      garmin-connect:
+        condition: service_healthy
+    ports:
+      # jen domácí síť nebo VPN; přihlášení přijde až s krokem 2, nevystavuj do internetu
+      - "${RUNLAB_PORT:-8080}:8080"
+    environment:
+      GARMIN_URL: http://garmin-connect:8000
+      GARMIN_API_KEY: ${GARMIN_API_KEY}
+      SYNC_FROM: ${SYNC_FROM:-}
+      TZ: ${TZ:-Europe/Prague}
+    volumes:
+      - ${RUNLAB_DATA_DIR:?nastav RUNLAB_DATA_DIR (složka pro data runlabu)}:/data
+    networks: [runlab]
+    healthcheck:
+      test: ["CMD", "runlab", "healthcheck"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    security_opt: [no-new-privileges:true]
+    logging: *logs
+
+networks:
+  runlab: {}
+  # sdílená síť s n8n; musí existovat předem (docker network create garmin-bridge)
+  garmin-bridge:
+    external: true

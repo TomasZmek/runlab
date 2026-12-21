@@ -1,0 +1,17 @@
+[package]
+name = "runlab-core"
+description = "Jádro runlabu: úložiště, doména, web shell. Nezávisí na žádném modulu."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+polars.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
