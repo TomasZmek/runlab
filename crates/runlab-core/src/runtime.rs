@@ -1,5 +1,6 @@
 //! Běhové prostředí jádra: úložiště, nastavení a registr modulů (zapnutí/vypnutí za běhu).
 use crate::{
+    auth,
     jobs::{self, Event, JobSpec, RunResult, Scheduler},
     module::{Module, ModuleConfig, Widget},
     settings::{ModuleSettings, Settings},
@@ -9,7 +10,7 @@ use crate::{
 use anyhow::{anyhow, bail, Result};
 use axum::{
     extract::{Path as UrlPath, Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -209,6 +210,8 @@ impl Runtime {
         }
         nav.push(("Joby".into(), "/joby".into()));
         nav.push(("Moduly".into(), "/moduly".into()));
+        // odkazy, na které uživatel nemá oprávnění, se nezobrazí (vynucuje to auth::protect)
+        nav.retain(|(_, path)| auth::required_permission(&Method::GET, path).is_none_or(|p| auth::may(&p)));
         nav
     }
 
@@ -217,7 +220,11 @@ impl Runtime {
     }
 
     pub fn widgets(&self) -> Vec<Widget> {
-        self.enabled().iter().flat_map(|m| m.widgets(self)).collect()
+        self.enabled()
+            .iter()
+            .flat_map(|m| m.widgets(self))
+            .filter(|w| w.permission.is_none_or(auth::may))
+            .collect()
     }
 
     /// Routy jádra pro správu modulů a routy všech modulů pod `/m/<id>`.

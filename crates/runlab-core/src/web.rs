@@ -84,7 +84,9 @@ pub fn bars_svg(labels: &[String], vals: &[Option<f64>]) -> String {
 pub const CSS: &str = "body{font:15px system-ui;max-width:980px;margin:1rem auto;padding:0 1rem;color:#111}\
 table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}td,th{padding:.3rem .5rem;border-bottom:1px solid #ddd;text-align:right}\
 td:first-child,th:first-child,td.l,th.l{text-align:left}h2{margin:1.5rem 0 .3rem}h3{margin:1.2rem 0 .2rem}nav a{margin-right:1rem}\
-button{font:inherit;padding:.3rem .8rem}.mut{color:#666}";
+button{font:inherit;padding:.3rem .8rem}.mut{color:#666}.err{color:#b00}.ok{color:#070}\
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 0}nav .user{margin-left:auto}nav form{display:inline;margin-right:1rem}\
+input,select{font:inherit;padding:.25rem}";
 
 /// Stránka se společným layoutem. Menu skládá `Runtime::nav` z jádra a zapnutých modulů.
 pub fn page(nav: &[(String, String)], title: &str, body: String) -> Html<String> {
@@ -92,12 +94,45 @@ pub fn page(nav: &[(String, String)], title: &str, body: String) -> Html<String>
         .iter()
         .map(|(label, href)| format!("<a href=\"{}\">{}</a>", esc(href), esc(label)))
         .collect();
+    // Přihlášený uživatel: synchronizace, účet, správa uživatelů, odhlášení; CSRF token do formulářů.
+    let (user, body) = match crate::auth::current() {
+        Some(u) => {
+            let mut m = String::from("<span class=\"user\">");
+            if u.role.allows("jobs:run") {
+                m += "<form method=\"post\" action=\"/sync\"><button>Synchronizovat</button></form> ";
+            }
+            if u.role.allows("users:manage") {
+                m += "<a href=\"/uzivatele\">Uživatelé</a>";
+            }
+            m += &format!(
+                "<a href=\"/ucet\">{}</a><form method=\"post\" action=\"/odhlasit\"><button>Odhlásit</button></form></span>",
+                esc(&u.name)
+            );
+            let field = format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(&u.csrf));
+            (with_csrf(&m, &field), with_csrf(&body, &field))
+        }
+        None if nav.is_empty() => (String::new(), body),
+        None => ("<form method=\"post\" action=\"/sync\" style=\"display:inline\"><button>Synchronizovat</button></form>".into(), body),
+    };
     Html(format!(
         "<!doctype html><html lang=\"cs\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{}</title><style>{CSS}</style><nav>{links}\
-         <form method=\"post\" action=\"/sync\" style=\"display:inline\"><button>Synchronizovat</button></form></nav>{body}</html>",
+         <title>{}</title><style>{CSS}</style><nav>{links}{user}</nav>{body}</html>",
         esc(title)
     ))
+}
+
+/// Vloží skryté pole za otevírací tag každého `<form method="post" …>`.
+fn with_csrf(html: &str, field: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 256);
+    let mut rest = html;
+    while let Some(i) = rest.find("<form method=\"post\"") {
+        let Some(end) = rest[i..].find('>') else { break };
+        out.push_str(&rest[..i + end + 1]);
+        out.push_str(field);
+        rest = &rest[i + end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]

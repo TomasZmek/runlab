@@ -49,7 +49,7 @@ services:
       garmin-connect:
         condition: service_healthy
     ports:
-      # jen domácí síť nebo VPN; přihlášení přijde až s krokem 2, nevystavuj do internetu
+      # jen domácí síť nebo VPN, nevystavuj do internetu (HTTPS přes reverzní proxy)
       - "${RUNLAB_PORT:-8080}:8080"
     environment:
       GARMIN_URL: http://garmin-connect:8000

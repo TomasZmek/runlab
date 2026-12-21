@@ -95,9 +95,29 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
 | `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
 | `/m/<modul>/…` | stránky modulů (u vypnutého modulu 404) |
-| `GET /health` | `ok` |
+| `GET/POST /login`, `POST /odhlasit` | přihlášení a odhlášení |
+| `GET/POST /prvni-spusteni` | vytvoření prvního správce (jen dokud žádný uživatel neexistuje) |
+| `GET/POST /ucet` | změna vlastního hesla |
+| `GET/POST /uzivatele` | správa uživatelů a rolí (jen správce) |
+| `GET /health` | `ok` (veřejné, pro healthcheck) |
 
 Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují.
+
+## Přístup
+
+Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou jen `/login`, `/prvni-spusteni` a `/health`.
+
+- **První spuštění:** dokud neexistuje uživatel, web nabídne jen vytvoření správce, a to s jednorázovým
+  kódem, který runlab vypíše do logu kontejneru (`jednorázový kód: …`).
+- **Role:** správce (vše), sportovec (vlastní data, synchronizace, čtení nastavení), trenér (čtení dat,
+  zápis do plánu), jen čtení. Oprávnění `oblast:akce` kontroluje jedna vrstva pro všechny routy
+  (`runlab_core::auth::required_permission`), routy modulů `/m/<id>/…` chtějí `<id>:read` / `<id>:write`.
+- **Relace:** na serveru (`data/auth/`, přežije restart), cookie `HttpOnly`, `SameSite=Strict`,
+  `Secure` za HTTPS proxy (`X-Forwarded-Proto: https`). Formuláře nesou CSRF token (doplní ho jádro samo).
+- **Hesla:** Argon2id, aspoň 10 znaků. Po 5 špatných pokusech je účet na 15 minut zamčený,
+  z jedné adresy max. 20 neúspěchů za 15 minut.
+- **Obnova přístupu:** v terminálu kontejneru `runlab admin reset-password <jméno>` (vypíše nové heslo,
+  zruší relace), přehled účtů `runlab admin users`.
 
 ## Konfigurace (proměnné prostředí)
 
