@@ -116,7 +116,7 @@ stejnou službou (stejné jméno, port, cesty `/runtime/venv` a `/app`, stejný 
 
 `.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `garmin/`)
 a `cargo test` jádra. `.github/workflows/docker.yml` staví oba obrazy nativně na amd64 i arm64 runneru a spojí je do jednoho
-tagu (`latest`, krátký hash, `v*`). Potřebuje tajné hodnoty repozitáře `DOCKERHUB_USERNAME`
+tagu (`latest`, krátký hash, `v*`) při pushi do `main` (vydání) nebo tagu `v*`. Potřebuje tajné hodnoty repozitáře `DOCKERHUB_USERNAME`
 a `DOCKERHUB_TOKEN` (přístupový token, ne heslo).
 
 ## Stav

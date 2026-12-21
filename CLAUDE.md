@@ -23,7 +23,16 @@ Mock vrací vymyšlené aktivity a zdraví. Nové endpointy mostu doplňovat i d
 
 ## Práce a evidence
 - Každá práce má issue na GitHubu (milníky = kroky z docs/BLUEPRINT.md kap. 9). Nová práce = nejdřív issue.
-- Commity odkazují issue (`#12`), uzavírá se přes `Closes #12` v PR nebo ručně s odkazem na commit.
+- Commity odkazují issue (`#12`).
+
+## Větve
+- `main` = jen verze k vydání (merge z `develop`, tag `vX.Y.Z`, z něj se staví Docker obrazy).
+- `develop` = vývojová větev, sem se merguje hotová práce.
+- Každý ticket má vlastní větev z `develop`: `feature/<číslo>-<krátký-popis>` (např. `feature/6-workspace`),
+  oprava `fix/<číslo>-…`.
+- Hotový ticket: PR do `develop` s `Closes #<číslo>`, po zelených testech merge, issue se uzavře
+  a větev ticketu se smaže.
+- Nic se necommituje přímo do `main`; do `develop` přímo jen drobnosti bez ticketu (překlepy v dokumentaci).
 - Repozitář je **veřejný**: do issues, commitů a dokumentace nepatří osobní údaje, ID tabulky,
   zdravotní data, platby ani skutečná tréninková data (testy jen se syntetickými daty).
 
