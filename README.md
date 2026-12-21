@@ -136,10 +136,16 @@ Web: `http://nas:8080`.
 
 ## Vydání
 
-`main` obsahuje jen vydané verze. Vydání = merge `develop` → `main` a tag `vX.Y.Z` na `main`;
-tag spustí `.github/workflows/docker.yml`, který postaví oba obrazy nativně na amd64 i arm64 runneru
-a publikuje je na `ghcr.io/tomaszmek/runlab-core` a `ghcr.io/tomaszmek/runlab-garmin`
-(tagy `vX.Y.Z`, `latest`, krátký hash). Stačí `GITHUB_TOKEN`, žádné tajné hodnoty.
+`main` obsahuje jen vydané verze. Vydání je automatické:
+1. na `develop` zvýšit verzi v `Cargo.toml` (`[workspace.package] version`) a přidat poznámky
+   `docs/releases/vX.Y.Z.md`;
+2. PR `develop` → `main`, merge.
+
+Push do `main` spustí `.github/workflows/docker.yml`: když tag `vX.Y.Z` ještě neexistuje, postaví oba obrazy
+nativně na amd64 i arm64 runneru, publikuje je na `ghcr.io/tomaszmek/runlab-core` a
+`ghcr.io/tomaszmek/runlab-garmin` (tagy `vX.Y.Z`, `latest`, krátký hash) a vytvoří tag a GitHub Release
+s poznámkami. Chybějící poznámky k nové verzi workflow zastaví hned na začátku. Stačí `GITHUB_TOKEN`,
+žádné tajné hodnoty.
 Nový balíček na ghcr.io je soukromý: po prvním vydání ho v GitHubu přepni na veřejný
 (Packages → balíček → Package settings → Change visibility).
 
