@@ -2,7 +2,11 @@
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate};
 use polars::prelude::*;
+use runlab_core::schema::{record_id, DEFAULT_ATHLETE};
 use serde_json::Value;
+
+/// Zdroj, pod kterým se data z mostu ukládají (budoucí modul garmin-bridge, #10).
+pub const SOURCE: &str = "garmin-bridge";
 
 /// Klient Garmin mostu. Most odpovídá `{"data": …}`, při chybě `{"error": "…"}`.
 pub struct Garmin {
@@ -38,9 +42,9 @@ fn iso_week(d: NaiveDate) -> String {
     format!("{}-W{:02}", w.year(), w.week())
 }
 
-/// Garmin vrací aktivity jako pole objektů; bereme jen pole, která pro analýzu potřebujeme.
+/// Garmin vrací aktivity jako pole objektů; převádíme je na kanonickou tabulku `activities`.
 pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
-    let mut id = vec![];
+    let (mut id, mut ext) = (vec![], vec![]);
     let (mut start, mut date, mut week, mut month) = (vec![], vec![], vec![], vec![]);
     let (mut name, mut typ) = (vec![], vec![]);
     let (mut dist, mut dur, mut hr, mut maxhr, mut elev, mut kcal, mut speed, mut te) =
@@ -50,7 +54,8 @@ pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
         let Some(aid) = a.get("activityId").and_then(Value::as_i64) else { continue };
         let s = a.get("startTimeLocal").and_then(Value::as_str).unwrap_or("");
         let Ok(d) = NaiveDate::parse_from_str(s.get(..10).unwrap_or(""), "%Y-%m-%d") else { continue };
-        id.push(aid);
+        ext.push(aid.to_string());
+        id.push(record_id(SOURCE, &aid.to_string()));
         start.push(s.to_string());
         date.push(d.to_string());
         week.push(iso_week(d));
@@ -69,8 +74,10 @@ pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
         te.push(f(a, "aerobicTrainingEffect"));
     }
 
+    let n = id.len();
     Ok(df!(
-        "id" => id, "start" => start, "date" => date, "week" => week, "month" => month,
+        "id" => id, "athlete_id" => vec![DEFAULT_ATHLETE; n], "source" => vec![SOURCE; n],
+        "external_id" => ext, "start" => start, "date" => date, "week" => week, "month" => month,
         "name" => name, "type" => typ, "distance_m" => dist, "duration_s" => dur,
         "avg_hr" => hr, "max_hr" => maxhr, "elevation_m" => elev, "kcal" => kcal,
         "avg_speed" => speed, "aerobic_te" => te
@@ -117,6 +124,7 @@ pub async fn fetch_wellness_day(sc: &Garmin, day: NaiveDate) -> Result<DataFrame
     let bb_min = vals.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.min(v))));
 
     df!(
+        "athlete_id" => vec![DEFAULT_ATHLETE], "source" => vec![SOURCE],
         "date" => vec![d], "hrv_avg" => vec![hrv_avg], "rhr" => vec![rhr_v],
         "sleep_s" => vec![sleep_s], "sleep_score" => vec![sleep_score],
         "readiness" => vec![ready_score], "bb_max" => vec![bb_max], "bb_min" => vec![bb_min]

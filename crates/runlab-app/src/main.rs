@@ -11,7 +11,9 @@ use axum::{
 use chrono::{Duration, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
-    store,
+    activities, health,
+    schema::{ACTIVITIES, HEALTH_DAILY},
+    store::Store,
     web::{bars_svg, col_f64, col_str, esc, hms, num, pace, page},
 };
 use serde::Deserialize;
@@ -20,18 +22,33 @@ use sync::Garmin;
 
 struct App {
     sc: Garmin,
-    data: PathBuf,
+    store: Store,
+    /// Pořadí důvěry zdrojů pro párování duplicit (do nastavení přijde v #8).
+    trust: Vec<&'static str>,
     lock: tokio::sync::Mutex<()>,
 }
 
 type Shared = Arc<App>;
 
 impl App {
-    fn act_path(&self) -> PathBuf {
-        self.data.join("activities.parquet")
+    fn trust(&self) -> Vec<&str> {
+        self.trust.clone()
     }
-    fn well_path(&self) -> PathBuf {
-        self.data.join("wellness.parquet")
+
+    /// Aktivity bez duplicit z více zdrojů.
+    fn activities(&self) -> anyhow::Result<Option<DataFrame>> {
+        Ok(match self.store.read(&ACTIVITIES)? {
+            Some(df) => Some(activities::dedupe(&df, &self.trust())?),
+            None => None,
+        })
+    }
+
+    /// Denní zdraví, jeden zdroj na den.
+    fn health(&self) -> anyhow::Result<Option<DataFrame>> {
+        Ok(match self.store.read(&HEALTH_DAILY)? {
+            Some(df) => Some(health::by_trust(&df, &self.trust())?),
+            None => None,
+        })
     }
 }
 
@@ -39,7 +56,7 @@ impl App {
 async fn run_sync(app: &App) -> Result<String> {
     let _g = app.lock.lock().await;
     let today = Local::now().date_naive();
-    let first = !app.act_path().exists();
+    let first = !app.store.exists(&ACTIVITIES);
     let from = if first {
         std::env::var("SYNC_FROM")
             .ok()
@@ -50,14 +67,14 @@ async fn run_sync(app: &App) -> Result<String> {
     };
     let acts = sync::fetch_activities(&app.sc, from, today).await?;
     let n = acts.height();
-    store::upsert(&app.act_path(), acts, "id")?;
+    app.store.upsert(&ACTIVITIES, acts)?;
 
-    let wdays = if app.well_path().exists() { 3 } else { 30 };
+    let wdays = if app.store.exists(&HEALTH_DAILY) { 3 } else { 30 };
     let mut wn = 0;
     for i in 0..wdays {
         let day = today - Duration::days(i);
         if let Ok(df) = sync::fetch_wellness_day(&app.sc, day).await {
-            store::upsert(&app.well_path(), df, "date")?;
+            app.store.upsert(&HEALTH_DAILY, df)?;
             wn += 1;
         }
         tokio::time::sleep(StdDuration::from_millis(300)).await;
@@ -107,11 +124,11 @@ fn ise<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
 
 // ---------- routy ----------
 async fn index(State(app): State<Shared>) -> Resp {
-    let Some(acts) = store::read(&app.act_path()).map_err(ise)? else {
+    let Some(acts) = app.activities().map_err(ise)? else {
         return Ok(page("Přehled", "<p>Zatím žádná data. Klikni na Synchronizovat.</p>".into()));
     };
-    let weeks = store::volume(&acts, "week").map_err(ise)?;
-    let months = store::volume(&acts, "month").map_err(ise)?;
+    let weeks = activities::volume(&acts, "week").map_err(ise)?;
+    let months = activities::volume(&acts, "month").map_err(ise)?;
     let take = |df: &DataFrame, n: usize| {
         let h = df.height();
         df.slice(h.saturating_sub(n) as i64, n)
@@ -146,7 +163,7 @@ async fn index(State(app): State<Shared>) -> Resp {
     }
     body += "</table>";
 
-    if let Some(wel) = store::read(&app.well_path()).map_err(ise)? {
+    if let Some(wel) = app.health().map_err(ise)? {
         let wel = wel
             .lazy()
             .sort(["date"], SortMultipleOptions::default().with_order_descending(true))
@@ -186,7 +203,7 @@ async fn index(State(app): State<Shared>) -> Resp {
 }
 
 async fn activities(State(app): State<Shared>) -> Resp {
-    let body = match store::read(&app.act_path()).map_err(ise)? {
+    let body = match app.activities().map_err(ise)? {
         Some(a) => format!("<h2>Aktivity</h2>{}", activities_table(&a, 300)),
         None => "<p>Zatím žádná data.</p>".into(),
     };
@@ -203,8 +220,8 @@ async fn api_volume(State(app): State<Shared>, Query(q): Query<VolQ>) -> Result<
         Some("month") => "month",
         _ => "week",
     };
-    let acts = store::read(&app.act_path()).map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "bez dat".into()))?;
-    let v = store::volume(&acts, period).map_err(ise)?;
+    let acts = app.activities().map_err(ise)?.ok_or((StatusCode::NOT_FOUND, "bez dat".into()))?;
+    let v = activities::volume(&acts, period).map_err(ise)?;
     let labels = col_str(&v, period);
     let (km, h, runs) = (col_f64(&v, "km"), col_f64(&v, "hours"), col_f64(&v, "runs"));
     let rows: Vec<_> = (0..v.height())
@@ -225,7 +242,6 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let env: HashMap<String, String> = std::env::vars().collect();
     let data = PathBuf::from(env.get("RUNLAB_DATA").map(String::as_str).unwrap_or("./data"));
-    std::fs::create_dir_all(&data)?;
     if env.get("GARMIN_API_KEY").is_none_or(|k| k.len() < 32) {
         tracing::warn!("GARMIN_API_KEY chybí nebo je kratší než 32 znaků, Garmin most požadavky odmítne");
     }
@@ -235,7 +251,8 @@ async fn main() -> Result<()> {
             key: env.get("GARMIN_API_KEY").cloned().unwrap_or_default(),
             http: reqwest::Client::builder().timeout(StdDuration::from_secs(120)).build()?,
         },
-        data,
+        store: Store::open(&data)?,
+        trust: vec![sync::SOURCE, runlab_core::schema::SOURCE_MANUAL],
         lock: tokio::sync::Mutex::new(()),
     });
 

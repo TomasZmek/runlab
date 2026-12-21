@@ -8,3 +8,5 @@ edition.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 polars.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
