@@ -98,11 +98,14 @@ pub fn page(nav: &[(String, String)], title: &str, body: String) -> Html<String>
     let (user, body) = match crate::auth::current() {
         Some(u) => {
             let mut m = String::from("<span class=\"user\">");
-            if u.role.allows("jobs:run") {
+            if u.allows("jobs:run") {
                 m += "<form method=\"post\" action=\"/sync\"><button>Synchronizovat</button></form> ";
             }
-            if u.role.allows("users:manage") {
-                m += "<a href=\"/uzivatele\">Uživatelé</a>";
+            if u.allows("users:manage") {
+                m += "<a href=\"/uzivatele\">Uživatelé</a><a href=\"/audit\">Audit</a>";
+            }
+            if u.allows("tokens:manage") {
+                m += "<a href=\"/tokeny\">Tokeny</a>";
             }
             m += &format!(
                 "<a href=\"/ucet\">{}</a><form method=\"post\" action=\"/odhlasit\"><button>Odhlásit</button></form></span>",

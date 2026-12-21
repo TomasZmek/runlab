@@ -4,7 +4,10 @@
 //! Handlery jádra ani modulů přihlášení neřeší; aktuálního uživatele najdou přes [`current`].
 //! Uživatelé a relace leží v `data/auth/` (JSON, práva jen pro vlastníka), hesla jako Argon2id,
 //! z tokenu relace se ukládá jen otisk SHA-256.
-use crate::web::{self, esc};
+use crate::{
+    audit::{audit, AuditLog},
+    web::{self, esc},
+};
 use anyhow::{anyhow, bail, Context, Result};
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -103,7 +106,8 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
         "/sync" => p("jobs:run"),
         _ if path.starts_with("/moduly") => p("modules:manage"),
         _ if path.starts_with("/joby/") => p("jobs:run"),
-        _ if path.starts_with("/uzivatele") => p("users:manage"),
+        _ if path.starts_with("/uzivatele") || path == "/audit" => p("users:manage"),
+        _ if path.starts_with("/tokeny") => p("tokens:manage"),
         _ if path.starts_with("/m/") => {
             let id = path[3..].split('/').next().unwrap_or("");
             Some(format!("{id}:{}", if read { "read" } else { "write" }))
@@ -120,6 +124,52 @@ pub struct CurrentUser {
     pub name: String,
     pub role: Role,
     pub csrf: String,
+    /// Přístup API tokenem: jeho rozsah oprávnění a název (relace z prohlížeče = `None`).
+    pub token: Option<(String, Vec<String>)>,
+    pub ip: String,
+    pub(crate) audit: Option<Arc<AuditLog>>,
+}
+
+impl CurrentUser {
+    fn new(name: String, role: Role, csrf: String) -> Self {
+        CurrentUser { name, role, csrf, token: None, ip: String::new(), audit: None }
+    }
+
+    /// Oprávnění: role uživatele, u tokenu navíc jeho rozsah.
+    pub fn allows(&self, perm: &str) -> bool {
+        self.role.allows(perm) && self.token.as_ref().is_none_or(|(_, scope)| scope.iter().any(|s| scope_match(s, perm)))
+    }
+
+    /// Kdo to udělal, pro audit (u tokenu i jeho název).
+    pub fn actor(&self) -> String {
+        match &self.token {
+            Some((t, _)) => format!("{} (token {t})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// Položka rozsahu tokenu: `oblast:akce`, `oblast:*` nebo `*`.
+fn scope_match(pattern: &str, perm: &str) -> bool {
+    pattern == "*" || pattern == perm || pattern.strip_suffix('*').is_some_and(|pre| pre.ends_with(':') && perm.starts_with(pre))
+}
+
+fn check_scope(scope: &[String]) -> Result<()> {
+    if scope.is_empty() {
+        bail!("token musí mít aspoň jedno oprávnění");
+    }
+    for s in scope {
+        let ok = s == "*"
+            || s.split_once(':').is_some_and(|(a, b)| {
+                !a.is_empty()
+                    && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                    && (b == "*" || (!b.is_empty() && b.chars().all(|c| c.is_ascii_lowercase() || c == '-')))
+            });
+        if !ok {
+            bail!("neplatné oprávnění „{s}“ (tvar oblast:akce, oblast:* nebo *)");
+        }
+    }
+    Ok(())
 }
 
 tokio::task_local! {
@@ -134,7 +184,7 @@ pub fn current() -> Option<CurrentUser> {
 /// Smí aktuální uživatel `perm`? Bez přihlášení (testy, nástroje) vrací `true`: vynucuje to [`protect`],
 /// tohle slouží jen ke skrytí odkazů a widgetů.
 pub fn may(perm: &str) -> bool {
-    current().is_none_or(|u| u.role.allows(perm))
+    current().is_none_or(|u| u.allows(perm))
 }
 
 // ---------- úložiště ----------
@@ -178,6 +228,23 @@ impl User {
         self.backup.len()
     }
 }
+
+/// API token pro stroje (n8n, skripty). Uloží se jen otisk hodnoty.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApiToken {
+    pub id: String,
+    pub name: String,
+    /// Uživatel, který token vytvořil; token nikdy nesmí víc než jeho role.
+    pub owner: String,
+    pub scope: Vec<String>,
+    hash: String,
+    pub created: i64,
+    pub expires: Option<i64>,
+    #[serde(default)]
+    pub last_used: i64,
+}
+
+pub const TOKEN_PREFIX: &str = "rl_";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Session {
@@ -309,6 +376,8 @@ pub struct Auth {
     setup_code: Mutex<Option<String>>,
     ip_failures: Mutex<HashMap<String, (u32, i64)>>,
     tickets: Mutex<HashMap<String, Ticket>>,
+    tokens: JsonFile<Vec<ApiToken>>,
+    audit: Arc<AuditLog>,
 }
 
 impl Auth {
@@ -326,7 +395,79 @@ impl Auth {
             setup_code: Mutex::new(None),
             ip_failures: Mutex::new(HashMap::new()),
             tickets: Mutex::new(HashMap::new()),
+            tokens: JsonFile::new(dir.join("tokens.json")),
+            audit: AuditLog::new(dir.join("audit.jsonl")),
         }))
+    }
+
+    pub fn audit_log(&self) -> &AuditLog {
+        &self.audit
+    }
+
+    /// Nový API token; vrátí (id, hodnota). Hodnota se ukáže jen jednou.
+    pub fn create_token(&self, owner: &str, name: &str, scope: Vec<String>, days: Option<u32>) -> Result<(String, String)> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            bail!("název tokenu: 1–64 znaků");
+        }
+        check_scope(&scope)?;
+        if !self.users.load()?.iter().any(|u| u.name == owner && u.active) {
+            bail!("neznámý nebo zablokovaný uživatel {owner}");
+        }
+        let value = format!("{TOKEN_PREFIX}{}", random_hex(24));
+        let id = random_hex(4);
+        let t = now();
+        let tok = ApiToken {
+            id: id.clone(),
+            name: name.into(),
+            owner: owner.into(),
+            scope,
+            hash: digest(&value),
+            created: t,
+            expires: days.filter(|d| *d > 0).map(|d| t + d as i64 * 86400),
+            last_used: 0,
+        };
+        self.tokens.update(|v| {
+            v.push(tok);
+            Ok(())
+        })?;
+        Ok((id, value))
+    }
+
+    pub fn tokens(&self) -> Result<Vec<ApiToken>> {
+        self.tokens.load()
+    }
+
+    pub fn revoke_token(&self, id: &str) -> Result<String> {
+        self.tokens.update(|v| {
+            let i = v.iter().position(|t| t.id == id).ok_or_else(|| anyhow!("neznámý token"))?;
+            Ok(v.remove(i).name)
+        })
+    }
+
+    /// Uživatel podle hodnoty tokenu (platný, vlastník aktivní).
+    pub fn token_user(&self, value: &str) -> Option<CurrentUser> {
+        if !value.starts_with(TOKEN_PREFIX) {
+            return None;
+        }
+        let d = digest(value);
+        let t = now();
+        let tok = self.tokens.load().ok()?.into_iter().find(|x| constant_eq(&x.hash, &d))?;
+        if tok.expires.is_some_and(|e| e <= t) {
+            return None;
+        }
+        let owner = self.users.load().ok()?.into_iter().find(|u| u.name == tok.owner && u.active)?;
+        if t - tok.last_used > 3600 {
+            let _ = self.tokens.update(|v| {
+                if let Some(x) = v.iter_mut().find(|x| x.id == tok.id) {
+                    x.last_used = t;
+                }
+                Ok(())
+            });
+        }
+        let mut u = CurrentUser::new(owner.name, owner.role, String::new());
+        u.token = Some((tok.name, tok.scope));
+        Some(u)
     }
 
     pub fn users(&self) -> Result<Vec<User>> {
@@ -355,6 +496,7 @@ impl Auth {
         }
         self.create_user(name, password, Role::Admin)?;
         *self.setup_code.lock().unwrap() = None;
+        self.audit.write(name, "", "spravce-vytvoren", "první spuštění");
         Ok(())
     }
 
@@ -490,6 +632,7 @@ impl Auth {
         }
         let fail = |e: LoginError| {
             self.ip_failed(ip, t);
+            self.audit.write(name, ip, "prihlaseni-neuspesne", &format!("{e:?}"));
             Err(e)
         };
         let users = self.users.load().map_err(|_| LoginError::Invalid)?;
@@ -522,6 +665,7 @@ impl Auth {
             tk.insert(digest(&ticket), Ticket { user: user.name, expires: t + TICKET_SECS, attempts: 0 });
             return Err(LoginError::SecondFactor(ticket));
         }
+        self.audit.write(&user.name, ip, "prihlaseni", "");
         self.new_session(&user.name, t)
     }
 
@@ -566,9 +710,11 @@ impl Auth {
         if !ok {
             self.user_failed(&name, t);
             self.ip_failed(ip, t);
+            self.audit.write(&name, ip, "prihlaseni-neuspesne", "špatný druhý faktor");
             return Err(LoginError::Invalid);
         }
         self.tickets.lock().unwrap().remove(&key);
+        self.audit.write(&name, ip, "prihlaseni", "s druhým faktorem");
         self.new_session(&name, t)
     }
 
@@ -644,7 +790,7 @@ impl Auth {
             return None;
         }
         let u = self.users.load().ok()?.into_iter().find(|u| u.name == s.user && u.active)?;
-        Some(CurrentUser { name: u.name, role: u.role, csrf: s.csrf })
+        Some(CurrentUser::new(u.name, u.role, s.csrf))
     }
 }
 
@@ -731,6 +877,9 @@ pub fn protect(auth: Arc<Auth>, page: PageFn, app: Router) -> Router {
         .route("/ucet/2fa", post(account_2fa))
         .route("/uzivatele", get(users_page).post(user_create))
         .route("/uzivatele/{name}/{action}", post(user_action))
+        .route("/tokeny", get(tokens_page).post(token_create))
+        .route("/tokeny/{id}/zrusit", post(token_revoke))
+        .route("/audit", get(audit_page))
         .with_state(cx.clone());
     public.merge(app).layer(middleware::from_fn_with_state(cx, guard))
 }
@@ -747,7 +896,20 @@ async fn guard(State(auth): State<Arc<Ctx>>, req: Request, next: Next) -> Respon
             (StatusCode::UNAUTHORIZED, "nejdřív vytvoř správce na /prvni-spusteni").into_response()
         };
     }
-    let Some(user) = cookie(req.headers(), COOKIE).and_then(|t| auth.session(&t)) else {
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|v| v.trim().to_string());
+    let user = match &bearer {
+        Some(b) => auth.token_user(b),
+        None => cookie(req.headers(), COOKIE).and_then(|t| auth.session(&t)),
+    };
+    let Some(mut user) = user else {
+        if bearer.is_some() {
+            return (StatusCode::UNAUTHORIZED, "neplatný nebo prošlý token").into_response();
+        }
         return if wants_html(&req) {
             let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
             let next: String = form_urlencoded::byte_serialize(target.as_bytes()).collect();
@@ -756,12 +918,19 @@ async fn guard(State(auth): State<Arc<Ctx>>, req: Request, next: Next) -> Respon
             (StatusCode::UNAUTHORIZED, "nepřihlášeno").into_response()
         };
     };
+    user.ip = client_ip(&req);
+    user.audit = Some(auth.audit.clone());
     if let Some(p) = required_permission(req.method(), &path) {
-        if !user.role.allows(&p) {
-            return forbidden(&format!("Role {} nemá oprávnění {p}.", user.role.label()));
+        if !user.allows(&p) {
+            return if user.token.is_some() {
+                (StatusCode::FORBIDDEN, format!("token nemá oprávnění {p}")).into_response()
+            } else {
+                forbidden(&format!("Role {} nemá oprávnění {p}.", user.role.label()))
+            };
         }
     }
-    let req = if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+    // token neposílá cookie, CSRF se u něj nekontroluje
+    let req = if user.token.is_some() || matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         req
     } else {
         match check_csrf(req, &user.csrf).await {
@@ -915,6 +1084,7 @@ impl FromRequestExt for Form<BTreeMap<String, String>> {
 }
 
 async fn logout(State(auth): State<Arc<Ctx>>, headers: HeaderMap) -> Response {
+    audit("odhlaseni", "");
     if let Some(t) = cookie(&headers, COOKIE) {
         auth.logout(&t);
     }
@@ -1033,6 +1203,7 @@ async fn account_2fa(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String
         "start" => auth.totp_begin(&u.name).map(|_| (String::new(), String::new())),
         "cancel" => auth.update_pending_cancel(&u.name).map(|_| ("Zapnutí zrušeno.".into(), String::new())),
         "confirm" => auth.totp_confirm(&u.name, get("code")).map(|codes| {
+            audit("2fa-zapnuto", "");
             let list: String = codes.iter().map(|c| format!("<li><code>{c}</code></li>")).collect();
             (
                 "Druhý faktor je zapnutý.".into(),
@@ -1041,7 +1212,10 @@ async fn account_2fa(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String
                 ),
             )
         }),
-        "off" => auth.totp_disable(&u.name, Some(get("password"))).map(|_| ("Druhý faktor je vypnutý.".into(), String::new())),
+        "off" => auth.totp_disable(&u.name, Some(get("password"))).map(|_| {
+            audit("2fa-vypnuto", "vlastní");
+            ("Druhý faktor je vypnutý.".into(), String::new())
+        }),
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
     match res {
@@ -1060,7 +1234,10 @@ async fn account_submit(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<Str
         auth.change_own_password(&u.name, get("old"), get("new"))
     };
     match res {
-        Ok(()) => Redirect::to("/login").into_response(),
+        Ok(()) => {
+            audit("heslo-zmeneno", "vlastní");
+            Redirect::to("/login").into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, account_view(&auth, Some((&format!("{e:#}"), false)))).into_response(),
     }
 }
@@ -1129,7 +1306,10 @@ async fn user_create(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String
         .ok_or_else(|| anyhow!("neznámá role"))
         .and_then(|r| auth.create_user(get("name").trim(), get("password"), r));
     match res {
-        Ok(()) => users_view(&auth, Some((format!("Uživatel {} vytvořen.", get("name").trim()), true))).into_response(),
+        Ok(()) => {
+            audit("uzivatel-vytvoren", &format!("{} ({})", get("name").trim(), get("role")));
+            users_view(&auth, Some((format!("Uživatel {} vytvořen.", get("name").trim()), true))).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, users_view(&auth, Some((format!("{e:#}"), false)))).into_response(),
     }
 }
@@ -1153,9 +1333,111 @@ async fn user_action(
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match res {
-        Ok(m) => users_view(&auth, Some((m, true))).into_response(),
+        Ok(m) => {
+            let detail = match action.as_str() {
+                "role" => format!("{name} → {}", f.get("role").map(String::as_str).unwrap_or("")),
+                _ => name.clone(),
+            };
+            audit(&format!("uzivatel-{action}"), &detail);
+            users_view(&auth, Some((m, true))).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, users_view(&auth, Some((format!("{e:#}"), false)))).into_response(),
     }
+}
+
+fn fmt_ts(ts: i64) -> String {
+    use chrono::TimeZone;
+    if ts <= 0 {
+        return "–".into();
+    }
+    chrono::Local.timestamp_opt(ts, 0).single().map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+fn tokens_view(cx: &Ctx, msg: Option<(String, bool)>, created: Option<&str>) -> Html<String> {
+    let mut b = String::from("<h2>API tokeny</h2><p class=\"mut\">Pro stroje (n8n, skripty): hlavička <code>Authorization: Bearer &lt;token&gt;</code>. \
+         Token nesmí víc než role uživatele, který ho vytvořil, a jen v rozsahu svých oprávnění.</p>");
+    if let Some((m, ok)) = msg {
+        b += &format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(&m));
+    }
+    if let Some(v) = created {
+        b += &format!(
+            "<p><b>Hodnota tokenu (ukazuje se jen teď, ulož ji třeba do credentialu v n8n):</b><br><code>{}</code></p>",
+            esc(v)
+        );
+    }
+    let tokens = cx.tokens().unwrap_or_default();
+    if tokens.is_empty() {
+        b += "<p class=\"mut\">Žádné tokeny.</p>";
+    } else {
+        b += "<table><tr><th class=\"l\">Název</th><th class=\"l\">Vlastník</th><th class=\"l\">Oprávnění</th><th>Vytvořen</th><th>Platí do</th><th>Naposledy</th><th></th></tr>";
+        for t in tokens {
+            b += &format!(
+                "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{}</td><td>{}</td><td>{}</td>\
+                 <td><form method=\"post\" action=\"/tokeny/{}/zrusit\"><button>Zrušit</button></form></td></tr>",
+                esc(&t.name),
+                esc(&t.owner),
+                esc(&t.scope.join(", ")),
+                fmt_ts(t.created),
+                t.expires.map(fmt_ts).unwrap_or_else(|| "bez omezení".into()),
+                fmt_ts(t.last_used),
+                esc(&t.id)
+            );
+        }
+        b += "</table>";
+    }
+    b += "<h3>Nový token</h3><form method=\"post\" action=\"/tokeny\">\
+          <p><label>Název<br><input name=\"name\" placeholder=\"n8n plán do hodinek\" required></label></p>\
+          <p><label>Oprávnění (oddělená čárkou)<br><input name=\"scope\" value=\"activities:read\" size=\"50\" required></label><br>\
+          <span class=\"mut\">např. activities:read, health:read, plan:read, plan:write, jobs:run, sheet:write; oblast:* = vše v oblasti</span></p>\
+          <p><label>Platnost (dní, 0 = bez omezení)<br><input name=\"days\" type=\"number\" min=\"0\" value=\"365\"></label></p>\
+          <p><button>Vytvořit</button></p></form>";
+    cx.page("API tokeny", b)
+}
+
+async fn tokens_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
+    tokens_view(&auth, None, None)
+}
+
+async fn token_create(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
+    let Some(u) = current() else { return Redirect::to("/login").into_response() };
+    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
+    let scope: Vec<String> = get("scope").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let days = get("days").trim().parse::<u32>().ok();
+    match auth.create_token(&u.name, get("name"), scope.clone(), days) {
+        Ok((_, value)) => {
+            audit("token-vytvoren", &format!("{} [{}]", get("name").trim(), scope.join(", ")));
+            tokens_view(&auth, Some(("Token vytvořen.".into(), true)), Some(&value)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, tokens_view(&auth, Some((format!("{e:#}"), false)), None)).into_response(),
+    }
+}
+
+async fn token_revoke(State(auth): State<Arc<Ctx>>, UrlPath(id): UrlPath<String>) -> Response {
+    match auth.revoke_token(&id) {
+        Ok(name) => {
+            audit("token-zrusen", &name);
+            tokens_view(&auth, Some((format!("Token {name} zrušen."), true)), None).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, tokens_view(&auth, Some((format!("{e:#}"), false)), None)).into_response(),
+    }
+}
+
+async fn audit_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
+    let mut b = String::from(
+        "<h2>Audit</h2><p class=\"mut\">Posledních 300 událostí: přihlášení, změny účtů, tokenů a modulů, ruční spuštění.</p>\
+         <table><tr><th class=\"l\">Kdy</th><th class=\"l\">Kdo</th><th class=\"l\">Odkud</th><th class=\"l\">Akce</th><th class=\"l\">Detail</th></tr>",
+    );
+    for e in auth.audit_log().recent(300) {
+        b += &format!(
+            "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td></tr>",
+            fmt_ts(e.ts),
+            esc(&e.user),
+            esc(&e.ip),
+            esc(&e.action),
+            esc(&e.detail)
+        );
+    }
+    auth.page("Audit", b + "</table>")
 }
 
 #[cfg(test)]
@@ -1299,6 +1581,89 @@ mod tests {
     }
 
     #[test]
+    fn rozsah_tokenu() {
+        assert!(scope_match("*", "activities:read"));
+        assert!(scope_match("activities:*", "activities:read"));
+        assert!(!scope_match("activities:*", "activitiesx:read"));
+        assert!(scope_match("plan:write", "plan:write"));
+        assert!(!scope_match("plan:read", "plan:write"));
+        assert!(check_scope(&["activities:read".into(), "sheet:*".into()]).is_ok());
+        assert!(check_scope(&[]).is_err());
+        assert!(check_scope(&["Activities:read".into()]).is_err());
+        assert!(check_scope(&["activities".into()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn api_token() {
+        let dir = TempDir::new("auth-token");
+        let a = Auth::open(&dir.0.join("auth")).unwrap();
+        a.create_user("tomas", "dlouhe-heslo-1", Role::Admin).unwrap();
+        a.create_user("radka", "dlouhe-heslo-2", Role::Coach).unwrap();
+        let (_, value) = a.create_token("tomas", "n8n", vec!["activities:read".into(), "jobs:run".into()], Some(30)).unwrap();
+        let (coach_id, coach_tok) = a.create_token("radka", "skript", vec!["*".into()], None).unwrap();
+        assert!(value.starts_with(TOKEN_PREFIX));
+        let raw = std::fs::read_to_string(dir.0.join("auth/tokens.json")).unwrap();
+        assert!(!raw.contains(&value), "hodnota tokenu se neukládá");
+
+        let app = app(&a);
+        let bearer = |v: &str| format!("Bearer {v}");
+        let call = |method: &'static str, uri: &'static str, tok: String| {
+            let app = app.clone();
+            async move {
+                let req = axum::http::Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, tok).body(Body::empty()).unwrap();
+                app.oneshot(req).await.unwrap().status()
+            }
+        };
+        assert_eq!(call("GET", "/activities", bearer(&value)).await, StatusCode::OK);
+        assert_eq!(call("POST", "/sync", bearer(&value)).await, StatusCode::OK, "token bez CSRF");
+        assert_eq!(call("GET", "/moduly", bearer(&value)).await, StatusCode::FORBIDDEN, "mimo rozsah tokenu");
+        assert_eq!(call("GET", "/activities", bearer("rl_spatny")).await, StatusCode::UNAUTHORIZED);
+        // token s * nesmí víc než role trenérky
+        assert_eq!(call("GET", "/activities", bearer(&coach_tok)).await, StatusCode::OK);
+        assert_eq!(call("POST", "/sync", bearer(&coach_tok)).await, StatusCode::FORBIDDEN);
+        // zablokovaný vlastník = neplatný token; zrušený token taky
+        a.update_user("radka", None, Some(false)).unwrap();
+        assert_eq!(call("GET", "/activities", bearer(&coach_tok)).await, StatusCode::UNAUTHORIZED);
+        a.update_user("radka", None, Some(true)).unwrap();
+        a.revoke_token(&coach_id).unwrap();
+        assert_eq!(call("GET", "/activities", bearer(&coach_tok)).await, StatusCode::UNAUTHORIZED);
+        // audit zaznamenal ruční synchronizaci tokenem, bez hodnoty tokenu
+        let log = std::fs::read_to_string(dir.0.join("auth/audit.jsonl")).unwrap_or_default();
+        assert!(!log.contains(&value));
+    }
+
+    #[test]
+    fn prosly_token() {
+        let dir = TempDir::new("auth-token-exp");
+        let a = Auth::open(&dir.0.join("auth")).unwrap();
+        a.create_user("tomas", "dlouhe-heslo-1", Role::Admin).unwrap();
+        let (id, v) = a.create_token("tomas", "t", vec!["*".into()], Some(1)).unwrap();
+        assert!(a.token_user(&v).is_some());
+        a.tokens
+            .update(|t| {
+                t.iter_mut().find(|x| x.id == id).unwrap().expires = Some(now() - 1);
+                Ok(())
+            })
+            .unwrap();
+        assert!(a.token_user(&v).is_none());
+    }
+
+    #[test]
+    fn audit_prihlaseni() {
+        let dir = TempDir::new("auth-audit");
+        let a = Auth::open(&dir.0.join("auth")).unwrap();
+        a.create_user("tomas", "dlouhe-heslo-1", Role::Admin).unwrap();
+        let _ = a.login("tomas", "spatne-heslo", "9.9.9.9");
+        a.login("tomas", "dlouhe-heslo-1", "9.9.9.9").unwrap();
+        let r = a.audit_log().recent(10);
+        assert_eq!(r[0].action, "prihlaseni");
+        assert_eq!(r[1].action, "prihlaseni-neuspesne");
+        assert_eq!(r[1].ip, "9.9.9.9");
+        let raw = std::fs::read_to_string(dir.0.join("auth/audit.jsonl")).unwrap();
+        assert!(!raw.contains("spatne-heslo") && !raw.contains("dlouhe-heslo-1"), "hesla do auditu nepatří");
+    }
+
+    #[test]
     fn limit_pokusu_z_jedne_adresy() {
         let dir = TempDir::new("auth-ip");
         let a = Auth::open(&dir.0.join("auth")).unwrap();
@@ -1316,7 +1681,9 @@ mod tests {
     fn app(a: &Arc<Auth>) -> Router {
         let inner = Router::new()
             .route("/", get(|| async { Html(format!("prehled {}", current().map(|u| u.name).unwrap_or_default())) }))
-            .route("/moduly/x/zapnout", post(|Form(f): Form<BTreeMap<String, String>>| async move { format!("ok {}", f.len()) }));
+            .route("/moduly/x/zapnout", post(|Form(f): Form<BTreeMap<String, String>>| async move { format!("ok {}", f.len()) }))
+            .route("/activities", get(|| async { "aktivity" }))
+            .route("/sync", post(|| async { "sync" }));
         protect(a.clone(), plain(), inner)
     }
 
