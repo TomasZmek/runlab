@@ -1,11 +1,11 @@
-//! Stahování dat z Garmin mostu (služba services/garmin-bridge) a převod do tabulek.
+//! Klient Garmin mostu (služba services/garmin-bridge) a převod odpovědí do kanonických tabulek.
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate};
 use polars::prelude::*;
 use runlab_core::schema::{record_id, DEFAULT_ATHLETE};
 use serde_json::Value;
 
-/// Zdroj, pod kterým se data z mostu ukládají (budoucí modul garmin-bridge, #10).
+/// Zdroj, pod kterým se data z mostu ukládají (= id modulu).
 pub const SOURCE: &str = "garmin-bridge";
 
 /// Klient Garmin mostu. Most odpovídá `{"data": …}`, při chybě `{"error": "…"}`.

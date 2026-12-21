@@ -2307,10 +2307,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "chrono",
  "polars",
- "reqwest",
  "runlab-core",
+ "runlab-mod-garmin-bridge",
  "serde",
  "serde_json",
  "tokio",
@@ -2330,6 +2329,20 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "runlab-mod-garmin-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "reqwest",
+ "runlab-core",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

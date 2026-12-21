@@ -1,14 +1,11 @@
-mod sync;
-
 use anyhow::Result;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    response::{Html, IntoResponse, Json},
-    routing::{get, post},
+    response::{Html, Json},
+    routing::get,
     Router,
 };
-use chrono::{Duration, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
     activities, health,
@@ -19,20 +16,17 @@ use runlab_core::{
     web::{bars_svg, col_f64, col_str, esc, hms, num, pace},
 };
 use serde::Deserialize;
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration as StdDuration};
-use sync::Garmin;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 struct App {
-    sc: Garmin,
     rt: Arc<Runtime>,
-    lock: tokio::sync::Mutex<()>,
 }
 
 type Shared = Arc<App>;
 
-/// Moduly zkompilované do aplikace; zapínají se na stránce Moduly. Garmin přibude v #10.
-fn modules() -> Vec<Arc<dyn Module>> {
-    vec![]
+/// Moduly zkompilované do aplikace; zapínají se a nastavují na stránce Moduly.
+fn modules() -> Result<Vec<Arc<dyn Module>>> {
+    Ok(vec![Arc::new(runlab_mod_garmin_bridge::GarminBridge::new()?)])
 }
 
 fn strs(v: &[String]) -> Vec<&str> {
@@ -67,36 +61,6 @@ impl App {
             None => None,
         })
     }
-}
-
-/// Jedna synchronizace: první běh stáhne historii, další jen posledních 14 dní.
-async fn run_sync(app: &App) -> Result<String> {
-    let _g = app.lock.lock().await;
-    let today = Local::now().date_naive();
-    let first = !app.store().exists(&ACTIVITIES);
-    let from = if first {
-        std::env::var("SYNC_FROM")
-            .ok()
-            .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok())
-            .unwrap_or_else(|| today - Duration::days(365))
-    } else {
-        today - Duration::days(14)
-    };
-    let acts = sync::fetch_activities(&app.sc, from, today).await?;
-    let n = acts.height();
-    app.store().upsert(&ACTIVITIES, acts)?;
-
-    let wdays = if app.store().exists(&HEALTH_DAILY) { 3 } else { 30 };
-    let mut wn = 0;
-    for i in 0..wdays {
-        let day = today - Duration::days(i);
-        if let Ok(df) = sync::fetch_wellness_day(&app.sc, day).await {
-            app.store().upsert(&HEALTH_DAILY, df)?;
-            wn += 1;
-        }
-        tokio::time::sleep(StdDuration::from_millis(300)).await;
-    }
-    Ok(format!("aktivity: {n}, dny zdraví: {wn}"))
 }
 
 fn activities_table(df: &DataFrame, limit: usize) -> String {
@@ -251,51 +215,26 @@ async fn api_volume(State(app): State<Shared>, Query(q): Query<VolQ>) -> Result<
     Ok(Json(serde_json::json!(rows)))
 }
 
-async fn post_sync(State(app): State<Shared>) -> impl IntoResponse {
-    match run_sync(&app).await {
-        Ok(m) => (StatusCode::OK, Html(format!("<p>Hotovo: {}</p><a href=\"/\">Zpět</a>", esc(&m)))).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, format!("Synchronizace selhala: {e:#}")).into_response(),
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let env: HashMap<String, String> = std::env::vars().collect();
     let data = PathBuf::from(env.get("RUNLAB_DATA").map(String::as_str).unwrap_or("./data"));
-    if env.get("GARMIN_API_KEY").is_none_or(|k| k.len() < 32) {
-        tracing::warn!("GARMIN_API_KEY chybí nebo je kratší než 32 znaků, Garmin most požadavky odmítne");
-    }
-    let app = Arc::new(App {
-        sc: Garmin {
-            base: env.get("GARMIN_URL").cloned().unwrap_or_else(|| "http://garmin-connect:8000".into()),
-            key: env.get("GARMIN_API_KEY").cloned().unwrap_or_default(),
-            http: reqwest::Client::builder().timeout(StdDuration::from_secs(120)).build()?,
-        },
-        rt: Runtime::new(Store::open(&data)?, modules())?,
-        lock: tokio::sync::Mutex::new(()),
-    });
-
-    // plánovač jobů modulů a doručování událostí (#9)
-    runlab_core::jobs::start(&app.rt);
-
-    // synchronizace na pozadí každých 30 minut (do #10, pak ji převezme job modulu garmin-bridge)
-    let bg = app.clone();
-    tokio::spawn(async move {
-        loop {
-            match run_sync(&bg).await {
-                Ok(m) => tracing::info!("sync ok: {m}"),
-                Err(e) => tracing::warn!("sync selhal: {e:#}"),
-            }
-            tokio::time::sleep(StdDuration::from_secs(1800)).await;
+    let app = Arc::new(App { rt: Runtime::new(Store::open(&data)?, modules()?)? });
+    for m in app.rt.modules() {
+        let id = m.manifest().id;
+        if let runlab_core::runtime::ModuleState::Error(e) = app.rt.state(id) {
+            tracing::warn!("modul {id} je zapnutý, ale nefunguje: {e}");
         }
-    });
+    }
+
+    // plánovač jobů modulů (synchronizace apod.) a doručování událostí
+    runlab_core::jobs::start(&app.rt);
 
     let router = Router::new()
         .route("/", get(index))
         .route("/activities", get(activities))
         .route("/api/volume", get(api_volume))
-        .route("/sync", post(post_sync))
         .route("/health", get(|| async { "ok" }))
         .with_state(app.clone())
         .merge(app.rt.router());

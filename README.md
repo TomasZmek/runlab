@@ -15,8 +15,8 @@ hodinky ⇄ Garmin Connect ⇄ garmin-connect (Python most) ⇄ core (Rust) ⇄ 
 |---|---|---|
 | `services/garmin-bridge/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
 | `crates/runlab-core/` | Rust 2021, axum 0.8, Polars 0.50 | jádro: úložiště, web shell (nezná žádný modul) |
-| `crates/runlab-app/` | Rust 2021, tokio, reqwest (rustls) | spustitelná aplikace: jádro + moduly, sync, stránky |
-| `modules/` | Rust | volitelné moduly (zatím prázdné, viz docs/BLUEPRINT.md) |
+| `crates/runlab-app/` | Rust 2021, tokio | spustitelná aplikace: jádro + moduly, stránky |
+| `modules/garmin-bridge/` | Rust, reqwest (rustls) | modul: aktivity a zdraví z Garmin mostu |
 
 Most nemá žádnou logiku ani úložiště, jen hlídá vstupy a nepouští ven chyby Garminu (mohou obsahovat
 tokeny nebo URL). Veškerá data a rozhodování jsou v Rustu, integrace (Google, OpenAI, Gmail) v n8n.
@@ -61,18 +61,24 @@ Analytika (týdenní a měsíční objem) jsou lazy dotazy v Polars (`group_by`,
 
 ## Moduly
 
-Modul implementuje trait `runlab_core::module::Module` (manifest, kontrola konfigurace, routy, widgety)
+Modul implementuje trait `runlab_core::module::Module` (manifest, kontrola konfigurace, routy, widgety,
+joby, reakce na události)
 a zaregistruje se ve funkci `modules()` v `crates/runlab-app/src/main.rs`. Zapíná a vypíná se za běhu
 na stránce `/moduly`; stav a netajná nastavení se ukládají do `data/settings.json`. Tajné hodnoty
 (klíče) se čtou jen z env, web u nich ukáže jen „nastaveno / chybí“. Vypnutý modul nemá menu, widgety
 ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 
-## Synchronizace
+| Modul | Co dělá |
+|---|---|
+| `garmin-bridge` | joby „aktivity“ a „zdravi“ přes Garmin most; ve výchozím stavu zapnutý |
 
-- při startu a pak každých 30 minut, nebo ručně tlačítkem (`POST /sync`)
-- první běh stáhne aktivity od `SYNC_FROM` (po 60denních oknech) a 30 dní zdravotních dat
-- další běhy stáhnou posledních 14 dní aktivit a 3 dny zdraví
-- souběžné synchronizace brání mutex
+## Synchronizace (joby)
+
+- Moduly deklarují joby, jádro je spouští v jejich intervalu jen u zapnutého modulu, nikdy dvakrát
+  souběžně. Každý běh se zapíše do tabulky `job_runs` (stránka `/joby`).
+- Tlačítko Synchronizovat (`POST /sync`) spustí hned všechny joby zapnutých modulů.
+- `garmin-bridge`: po startu a pak každých 30 minut. První běh stáhne aktivity od `SYNC_FROM`
+  (po 60denních oknech) a 30 dní zdravotních dat, další běhy posledních 14 dní aktivit a 3 dny zdraví.
 
 ## HTTP rozhraní
 
@@ -81,7 +87,8 @@ ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 | `GET /` | přehled: týdenní objem (SVG sloupce), měsíce, zdraví a regenerace, poslední aktivity |
 | `GET /activities` | posledních 300 aktivit |
 | `GET /api/volume?period=week\|month` | JSON: období, km, hodiny, počet běhů |
-| `POST /sync` | spustí synchronizaci |
+| `POST /sync` | spustí hned všechny joby zapnutých modulů |
+| `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
 | `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
 | `/m/<modul>/…` | stránky modulů (u vypnutého modulu 404) |
 | `GET /health` | `ok` |
@@ -93,10 +100,10 @@ Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují
 | Proměnná | Výchozí | Význam |
 |---|---|---|
 | `RUNLAB_DATA` | `./data` (v kontejneru `/data`) | složka s Parquet soubory |
-| `GARMIN_URL` | `http://garmin-connect:8000` | adresa Garmin mostu |
+| `GARMIN_URL` | `http://garmin-connect:8000` | adresa Garmin mostu (lze změnit i na stránce Moduly) |
 | `GARMIN_API_KEY` | (povinné) | sdílený klíč mostu, aspoň 32 znaků, v `.env` |
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
-| `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu |
+| `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu (lze změnit i na stránce Moduly) |
 | `GARMINTOKENS` | `/data/tokens` | složka s Garmin tokenem (most) |
 
 ## Přihlášení a bezpečnost
