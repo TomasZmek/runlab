@@ -233,19 +233,51 @@ fn healthcheck() -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
-        return healthcheck();
+fn data_dir() -> PathBuf {
+    PathBuf::from(std::env::var("RUNLAB_DATA").unwrap_or_else(|_| "./data".into()))
+}
+
+/// `runlab admin reset-password <jméno>`: obnova přístupu z terminálu kontejneru (BLUEPRINT kap. 6.3).
+fn admin(args: &[String]) -> Result<()> {
+    match args {
+        [cmd, name] if cmd == "reset-password" => {
+            let auth = runlab_core::auth::Auth::open(&data_dir().join("auth"))?;
+            let pw = auth.reset_password(name)?;
+            println!("Nové heslo pro {name}: {pw}");
+            println!("Všechna jeho přihlášení byla zrušena. Po přihlášení si heslo změň na stránce Účet.");
+            Ok(())
+        }
+        [cmd] if cmd == "users" => {
+            let auth = runlab_core::auth::Auth::open(&data_dir().join("auth"))?;
+            for u in auth.users()? {
+                let state = if !u.active { "zablokovaný" } else if u.locked() { "dočasně zamčený" } else { "aktivní" };
+                println!("{}\t{}\t{state}", u.name, u.role.as_str());
+            }
+            Ok(())
+        }
+        _ => anyhow::bail!("použití: runlab admin reset-password <jméno> | runlab admin users"),
     }
-    serve()
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("healthcheck") => healthcheck(),
+        Some("admin") => admin(&args[1..]),
+        _ => serve(),
+    }
 }
 
 #[tokio::main]
 async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
     let env: HashMap<String, String> = std::env::vars().collect();
-    let data = PathBuf::from(env.get("RUNLAB_DATA").map(String::as_str).unwrap_or("./data"));
+    let data = data_dir();
     let app = Arc::new(App { rt: Runtime::new(Store::open(&data)?, modules()?)? });
+    let auth = runlab_core::auth::Auth::open(&data.join("auth"))?;
+    if let Some(code) = auth.setup_code() {
+        tracing::warn!("první spuštění: na /prvni-spusteni vytvoř správce, jednorázový kód: {code}");
+    }
     for m in app.rt.modules() {
         let id = m.manifest().id;
         if let runlab_core::runtime::ModuleState::Error(e) = app.rt.state(id) {
@@ -263,8 +295,12 @@ async fn serve() -> Result<()> {
         .route("/health", get(|| async { "ok" }))
         .with_state(app.clone())
         .merge(app.rt.router());
+    // celá aplikace za přihlášením (jen /health, /login a /prvni-spusteni jsou veřejné)
+    let rt = app.rt.clone();
+    let router = runlab_core::auth::protect(auth, Arc::new(move |t: &str, b: String| rt.page(t, b)), router);
     let addr = env.get("BIND").cloned().unwrap_or_else(|| "0.0.0.0:8080".into());
     tracing::info!("poslouchám na {addr}");
-    axum::serve(tokio::net::TcpListener::bind(addr).await?, router).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
