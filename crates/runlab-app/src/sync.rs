@@ -1,4 +1,4 @@
-//! Stahování dat z Garmin mostu (služba garmin/) a převod do tabulek.
+//! Stahování dat z Garmin mostu (služba services/garmin-bridge) a převod do tabulek.
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate};
 use polars::prelude::*;
@@ -116,10 +116,10 @@ pub async fn fetch_wellness_day(sc: &Garmin, day: NaiveDate) -> Result<DataFrame
     let bb_max = vals.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.max(v))));
     let bb_min = vals.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.min(v))));
 
-    Ok(df!(
+    df!(
         "date" => vec![d], "hrv_avg" => vec![hrv_avg], "rhr" => vec![rhr_v],
         "sleep_s" => vec![sleep_s], "sleep_score" => vec![sleep_score],
         "readiness" => vec![ready_score], "bb_max" => vec![bb_max], "bb_min" => vec![bb_min]
     )
-    .context("wellness df")?)
+    .context("wellness df")
 }

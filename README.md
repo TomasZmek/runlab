@@ -13,13 +13,15 @@ hodinky ⇄ Garmin Connect ⇄ garmin-connect (Python most) ⇄ core (Rust) ⇄ 
 
 | Část | Jazyk a knihovny | Úkol |
 |---|---|---|
-| `garmin/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
-| `core/` | Rust 2021, axum 0.8, tokio, reqwest (rustls), Polars 0.50 | sync, úložiště, analytika, web |
+| `services/garmin-bridge/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
+| `crates/runlab-core/` | Rust 2021, axum 0.8, Polars 0.50 | jádro: úložiště, web shell (nezná žádný modul) |
+| `crates/runlab-app/` | Rust 2021, tokio, reqwest (rustls) | spustitelná aplikace: jádro + moduly, sync, stránky |
+| `modules/` | Rust | volitelné moduly (zatím prázdné, viz docs/BLUEPRINT.md) |
 
 Most nemá žádnou logiku ani úložiště, jen hlídá vstupy a nepouští ven chyby Garminu (mohou obsahovat
 tokeny nebo URL). Veškerá data a rozhodování jsou v Rustu, integrace (Google, OpenAI, Gmail) v n8n.
 
-## Garmin most (`garmin/server.py`)
+## Garmin most (`services/garmin-bridge/server.py`)
 
 Všechno kromě `/health` vyžaduje hlavičku `Authorization: Bearer <GARMIN_API_KEY>`.
 Odpověď je `{"data": …}`, chyba `{"error": "KÓD: popis"}` (`GARMIN_LOGIN_REQUIRED`, `GARMIN_RATE_LIMIT`, …).
@@ -114,8 +116,8 @@ stejnou službou (stejné jméno, port, cesty `/runtime/venv` a `/app`, stejný 
 
 ## CI
 
-`.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `garmin/`)
-a `cargo test` jádra. `.github/workflows/docker.yml` staví oba obrazy nativně na amd64 i arm64 runneru a spojí je do jednoho
+`.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `services/garmin-bridge/`)
+a `cargo test` + `cargo clippy` celého workspace. `.github/workflows/docker.yml` staví oba obrazy nativně na amd64 i arm64 runneru a spojí je do jednoho
 tagu (`latest`, krátký hash, `v*`) při pushi do `main` (vydání) nebo tagu `v*`. Potřebuje tajné hodnoty repozitáře `DOCKERHUB_USERNAME`
 a `DOCKERHUB_TOKEN` (přístupový token, ne heslo).
 

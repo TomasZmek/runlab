@@ -1,4 +1,3 @@
-mod store;
 mod sync;
 
 use anyhow::Result;
@@ -11,6 +10,10 @@ use axum::{
 };
 use chrono::{Duration, Local, NaiveDate};
 use polars::prelude::*;
+use runlab_core::{
+    store,
+    web::{bars_svg, col_f64, col_str, esc, hms, num, pace, page},
+};
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration as StdDuration};
 use sync::Garmin;
@@ -60,100 +63,6 @@ async fn run_sync(app: &App) -> Result<String> {
         tokio::time::sleep(StdDuration::from_millis(300)).await;
     }
     Ok(format!("aktivity: {n}, dny zdraví: {wn}"))
-}
-
-// ---------- pomocné funkce pro HTML ----------
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-fn pace(speed_ms: Option<f64>) -> String {
-    match speed_ms {
-        Some(v) if v > 0.1 => {
-            let s = (1000.0 / v).round() as i64;
-            format!("{}:{:02}", s / 60, s % 60)
-        }
-        _ => "–".into(),
-    }
-}
-
-fn hms(sec: Option<f64>) -> String {
-    match sec {
-        Some(s) => {
-            let s = s.round() as i64;
-            if s >= 3600 {
-                format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
-            } else {
-                format!("{}:{:02}", s / 60, s % 60)
-            }
-        }
-        None => "–".into(),
-    }
-}
-
-fn num(v: Option<f64>, dec: usize) -> String {
-    v.map(|x| format!("{x:.dec$}")).unwrap_or_else(|| "–".into())
-}
-
-fn col_f64(df: &DataFrame, name: &str) -> Vec<Option<f64>> {
-    df.column(name)
-        .ok()
-        .and_then(|c| c.cast(&DataType::Float64).ok())
-        .and_then(|c| c.f64().ok().map(|ca| ca.into_iter().collect()))
-        .unwrap_or_default()
-}
-
-fn col_str(df: &DataFrame, name: &str) -> Vec<String> {
-    df.column(name)
-        .ok()
-        .and_then(|c| c.str().ok().map(|ca| ca.into_iter().map(|x| x.unwrap_or("").to_string()).collect()))
-        .unwrap_or_default()
-}
-
-fn bars_svg(labels: &[String], vals: &[Option<f64>]) -> String {
-    let max = vals.iter().flatten().cloned().fold(1.0_f64, f64::max);
-    let w = 36.0;
-    let h = 120.0;
-    let mut s = format!(
-        "<svg viewBox=\"0 0 {} {}\" width=\"100%\" role=\"img\" aria-label=\"Týdenní objem\">",
-        w * labels.len() as f64,
-        h + 30.0
-    );
-    for (i, (l, v)) in labels.iter().zip(vals).enumerate() {
-        let v = v.unwrap_or(0.0);
-        let bh = v / max * h;
-        let x = i as f64 * w;
-        s += &format!(
-            "<rect x=\"{:.0}\" y=\"{:.0}\" width=\"{:.0}\" height=\"{:.0}\" fill=\"#3b82f6\"/>\
-             <text x=\"{:.0}\" y=\"{:.0}\" font-size=\"9\" text-anchor=\"middle\">{:.0}</text>\
-             <text x=\"{:.0}\" y=\"{:.0}\" font-size=\"8\" text-anchor=\"middle\">{}</text>",
-            x + 4.0,
-            h - bh + 12.0,
-            w - 8.0,
-            bh,
-            x + w / 2.0,
-            h - bh + 8.0,
-            v,
-            x + w / 2.0,
-            h + 24.0,
-            esc(l.rsplit('-').next().unwrap_or(l))
-        );
-    }
-    s + "</svg>"
-}
-
-const CSS: &str = "body{font:15px system-ui;max-width:980px;margin:1rem auto;padding:0 1rem;color:#111}\
-table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}td,th{padding:.3rem .5rem;border-bottom:1px solid #ddd;text-align:right}\
-td:first-child,th:first-child,td.l,th.l{text-align:left}h2{margin:1.5rem 0 .3rem}nav a{margin-right:1rem}\
-button{font:inherit;padding:.3rem .8rem}.mut{color:#666}";
-
-fn page(title: &str, body: String) -> Html<String> {
-    Html(format!(
-        "<!doctype html><html lang=\"cs\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{}</title><style>{CSS}</style><nav><a href=\"/\">Přehled</a><a href=\"/activities\">Aktivity</a>\
-         <form method=\"post\" action=\"/sync\" style=\"display:inline\"><button>Synchronizovat</button></form></nav>{body}</html>",
-        esc(title)
-    ))
 }
 
 fn activities_table(df: &DataFrame, limit: usize) -> String {
@@ -317,7 +226,7 @@ async fn main() -> Result<()> {
     let env: HashMap<String, String> = std::env::vars().collect();
     let data = PathBuf::from(env.get("RUNLAB_DATA").map(String::as_str).unwrap_or("./data"));
     std::fs::create_dir_all(&data)?;
-    if env.get("GARMIN_API_KEY").map_or(true, |k| k.len() < 32) {
+    if env.get("GARMIN_API_KEY").is_none_or(|k| k.len() < 32) {
         tracing::warn!("GARMIN_API_KEY chybí nebo je kratší než 32 znaků, Garmin most požadavky odmítne");
     }
     let app = Arc::new(App {

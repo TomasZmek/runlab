@@ -1,0 +1,10 @@
+target
+data
+.git
+.github
+services
+dev
+docs
+*.md
+!modules/README.md
+.env

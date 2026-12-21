@@ -23,9 +23,11 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
           - image: runlab-core
-            context: ./core
+            context: .
+            file: ./Dockerfile
           - image: runlab-garmin
-            context: ./garmin
+            context: ./services/garmin-bridge
+            file: ./services/garmin-bridge/Dockerfile
     runs-on: ${{ matrix.runner }}
     steps:
       # Repozitář je ve formátu SHA-256, actions/checkout ho neumí.
@@ -46,6 +48,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           push: true
           platforms: linux/${{ matrix.arch }}
           tags: ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:${{ github.sha }}-${{ matrix.arch }}

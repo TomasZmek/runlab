@@ -1,4 +1,4 @@
-"""Testy mostu s falesnym Garmin klientem: python -m unittest -v (ve slozce garmin/)."""
+"""Testy mostu s falesnym Garmin klientem: python -m unittest -v (ve slozce services/garmin-bridge/)."""
 import json
 import threading
 import unittest

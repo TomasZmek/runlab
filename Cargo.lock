@@ -2302,7 +2302,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "runlab"
+name = "runlab-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2310,11 +2310,21 @@ dependencies = [
  "chrono",
  "polars",
  "reqwest",
+ "runlab-core",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "runlab-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "polars",
 ]
 
 [[package]]

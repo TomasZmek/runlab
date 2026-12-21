@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Testy Garmin mostu
-        working-directory: garmin
+        working-directory: services/garmin-bridge
         run: python -m unittest -v
 
   core:
@@ -39,9 +39,43 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_REF"
           git checkout -q FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
-      - name: Build a testy jádra
-        working-directory: core
-        run: cargo test
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Testy workspace
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # Kontrolní sestavení obrazů (bez pushe), jen u PR, ať rozbitý Dockerfile nejde do develop.
+  docker:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: core
+            context: .
+            file: ./Dockerfile
+          - name: garmin
+            context: ./services/garmin-bridge
+            file: ./services/garmin-bridge/Dockerfile
+    steps:
+      # Repozitář je ve formátu SHA-256, actions/checkout ho neumí.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          cache-from: type=gha,scope=check-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=check-${{ matrix.name }}
