@@ -1,6 +1,6 @@
 # Roadmapa
 
-Architektura jádro + moduly: docs/BLUEPRINT.md (kap. 8 je pořadí přestavby).
+Architektura jádro + moduly: docs/BLUEPRINT.md (kap. 9 je pořadí přestavby).
 
 Cíl: runlab je hlavní místo pro trénink. Přehled, progres, plán vs. skutečnost a příprava na závody.
 Notion je nanejvýš doplněk. n8n zůstává pro integrace (Google, OpenAI, Gmail) a zápis do hodinek,

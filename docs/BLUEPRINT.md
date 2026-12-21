@@ -30,7 +30,7 @@ Návrh architektury: co je **jádro** (musí být vždy a funguje samo) a co jso
 ┌───────────────┴──────────────────────────┴────────────────────┴─────────────┐
 │ JÁDRO                                                                       │
 │ doménový model · úložiště (Parquet) · registr modulů · plánovač jobů ·      │
-│ události · nastavení a tajné hodnoty · web shell · ingest API · ruční zápis │
+│ přístup · události · nastavení · web shell · ingest API · ruční zápis       │
 │ základní pohledy: přehled, aktivity, kalendář plánu, nastavení modulů       │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -44,9 +44,10 @@ Návrh architektury: co je **jádro** (musí být vždy a funguje samo) a co jso
 | **Registr modulů** | načte moduly, zjistí jejich manifest, podle nastavení je zapne nebo vypne, hlídá jejich stav a chyby. |
 | **Plánovač jobů** | spouští periodické úlohy modulů (sync), drží zámky, ukládá historii běhů (`job_runs`). Ruční spuštění z webu. |
 | **Události** | interní sběrnice: `ActivityImported`, `HealthUpdated`, `PlanChanged`, `WorkoutStatusChanged`, … Moduly reagují, jádro jen doručuje. |
-| **Nastavení a tajné hodnoty** | konfigurace jádra a modulů (soubor + env). Tajné hodnoty jen z env / souborů ve svazku, nikdy v Parquet ani v gitu. |
+| **Nastavení a tajné hodnoty** | zapnutí/vypnutí modulů a netajná nastavení se mění na webu a ukládají do `data/settings.json`. Tajné hodnoty jen z env / souborů ve svazku, nikdy v Parquet, v nastavení ani v gitu; web u nich ukáže jen „nastaveno / chybí“. |
+| **Přístup** | uživatelé, role, oprávnění, přihlášení, API tokeny, audit (kap. 6). Platí pro všechny stránky a API včetně modulových. |
 | **Web shell** | layout, navigace složená z registrovaných modulů, dashboard ze widgetů modulů, stránka *Moduly* (zapnout/vypnout, stav, poslední běh, chyby). |
-| **Ingest API** | `POST /api/ingest/{tabulka}` pro kanonické záznamy s tokenem. Externí nástroje (n8n, skripty) tak můžou plnit data bez vlastního Rust modulu. |
+| **Ingest API** | `POST /api/ingest/{tabulka}` pro kanonické záznamy s API tokenem s oprávněním `ingest:<tabulka>`. Externí nástroje (n8n, skripty) tak můžou plnit data bez vlastního Rust modulu. |
 | **Ruční zápis** | přidat/upravit aktivitu, položku plánu, závod. Díky tomu má jádro smysl i bez zdrojů. |
 | **Základní pohledy** | přehled (objem po týdnech a měsících), seznam a detail aktivity (z kanonických dat), kalendář plánu vs. skutečnost. |
 
@@ -86,6 +87,7 @@ writes:        activities, activity_laps, activity_streams, health_daily, workou
 jobs:          sync-activities (30 min), sync-health (6 h)
 routes:        /m/garmin-bridge/…   (vlastní stránky, volitelné)
 widgets:       stav připojení na dashboard
+permissions:   garmin:sync, garmin:push-workout
 depends_on:    externí služba garmin-connect (ne jiný modul)
 ```
 
@@ -117,13 +119,61 @@ aktivitu (Garmin neoficiální i oficiální), jádro je spáruje podle času za
 | `profile` | klíč + platnost od | tepové zóny, tréninková tempa, PB, cíle, váha – s historií |
 | `expenses` | id | datum/měsíc, kategorie (trénink, výživa, vybavení), částka |
 | `job_runs` | id | modul, job, začátek, konec, výsledek, počty záznamů |
+| `users`, `roles`, `api_tokens`, `sessions` | id | přístup (kap. 6); hesla a tokeny jen jako otisky |
+| `audit_log` | id | kdo, kdy, co (kap. 6.4) |
+
+Všechny datové tabulky mají navíc `athlete_id` (kap. 6.1).
 
 Moduly smí přidat vlastní pomocné tabulky s prefixem `m_<id>_` (např. surová data tabulky),
 nikdy ale neupravují schéma kanonických tabulek.
 
-## 6. Technické řešení
+## 6. Řízení přístupu (součást jádra)
 
-### 6.1 Moduly v Rustu, zapínané za běhu
+Aplikace je zatím pro jednoho člověka, ale přístup se řídí od začátku, aby šlo bez přestavby přidat
+další účty (např. trenérku jen pro čtení) a stroje (n8n).
+
+### 6.1 Identity
+- **Uživatel:** jméno, heslo (Argon2id), role, stav (aktivní / zablokovaný), volitelně TOTP (druhý faktor).
+- **API token:** pro stroje (n8n, skripty). Má název, rozsah oprávnění, platnost; uloží se jen otisk,
+  hodnota se ukáže jednou při vytvoření. Posílá se v `Authorization: Bearer …`.
+- **Sportovec (`athlete`):** čí jsou data. Teď jeden, ale kanonické tabulky mají sloupec `athlete_id`,
+  aby šlo později přidat dalšího bez migrace. Uživatel má přístup k jednomu nebo víc sportovcům.
+
+### 6.2 Role a oprávnění
+Oprávnění mají tvar `oblast:akce`. Role je pojmenovaný seznam oprávnění.
+
+| Role | Oprávnění |
+|---|---|
+| `admin` | vše, včetně `users:manage`, `modules:manage`, `tokens:manage`, mazání dat |
+| `athlete` | čtení a zápis vlastních dat (`activities:*`, `plan:*`, `health:read`, …), ruční spuštění syncu |
+| `coach` | čtení dat sportovce, zápis do plánu a komentářů (`plan:write`), žádná nastavení |
+| `viewer` | jen čtení |
+
+Moduly v manifestu deklarují svá oprávnění (např. `garmin:push-workout`, `sheet:import`, `costs:read`)
+a každou routu i widget jimi označí. Jádro je kontroluje centrálně, modul si přihlášení neřeší sám.
+Vypnutý modul svá oprávnění nemá, odebrání modulu je z rolí odstraní.
+
+### 6.3 Přihlášení a relace
+- Formulář jméno + heslo (+ TOTP, je-li zapnuté). Relace na serveru, cookie `HttpOnly`, `SameSite=Strict`,
+  `Secure` za HTTPS; přežije restart (uložená v `data/`). Formuláře chráněné proti CSRF.
+- Omezení pokusů o přihlášení (zpomalení a dočasné zablokování).
+- **První spuštění:** dokud neexistuje žádný uživatel, web nabídne jen vytvoření admina, a to po zadání
+  jednorázového kódu, který jádro vypíše do logu kontejneru. Nikdo jiný v síti si tak admina nevytvoří.
+- Obnova přístupu: příkaz v kontejneru (`runlab admin reset-password <jméno>`), ne e-mail.
+- Externí přihlášení (OIDC, např. Authelia/Authentik na NASu) bude **modul** `auth-oidc`. Místní účty
+  v jádru zůstanou vždy jako záloha.
+
+### 6.4 Audit
+Tabulka `audit_log`: přihlášení (i neúspěšná), změny uživatelů, rolí, tokenů a modulů, mazání dat,
+odeslání tréninku do hodinek. Hesla, tokeny ani obsah dat se do auditu nepíšou.
+
+### 6.5 Síť
+Přihlášení nenahrazuje síťovou ochranu: web dál patří do domácí sítě / VPN, HTTPS dělá reverzní proxy
+na NASu. Garmin most a další interní služby zůstávají bez publikovaného portu a s vlastním klíčem.
+
+## 7. Technické řešení
+
+### 7.1 Moduly v Rustu, zapínané za běhu
 
 - Cargo workspace:
   ```
@@ -141,25 +191,25 @@ nikdy ale neupravují schéma kanonických tabulek.
 - Proč ne každý modul jako samostatný kontejner: víc kontejnerů, víc sítí a klíčů, složitější nasazení
   na NAS. Proč ne WASM pluginy: pro jednoho uživatele zbytečná složitost.
 
-### 6.2 Externí služby jsou závislosti modulů, ne moduly
+### 7.2 Externí služby jsou závislosti modulů, ne moduly
 
 Python Garmin most, n8n, Google, OpenAI jsou **externí služby**. Modul je tenký Rust adaptér, který s nimi
 mluví a převádí data na kanonický model. Výměna služby (oficiální Garmin API místo mostu) = nový modul
 se stejnými schopnostmi, zbytek aplikace se nemění.
 
-### 6.3 Dvě cesty, jak dostat data dovnitř
+### 7.3 Dvě cesty, jak dostat data dovnitř
 
 1. **Pull:** modul má job, který si data stáhne (garmin-bridge volá most).
 2. **Push:** externí nástroj pošle data na ingest API (n8n přečte Google tabulku a pošle ji modulu `sheet`
    na `POST /m/sheet/import`, nebo kanonické záznamy přímo na `POST /api/ingest/…`).
 
-### 6.4 Pravidla, která hlídají testy
+### 7.4 Pravidla, která hlídají testy
 
 - Jádro se sestaví a projde testy bez jediného modulu (`cargo test -p runlab-core`, build s `--no-default-features`).
 - Každý modul má testy proti jádru s falešnou externí službou.
 - Modul nesmí importovat jiný modul (kontrola v CI přes `cargo tree`).
 
-## 7. Mapa modulů
+## 8. Mapa modulů
 
 | Modul | Schopnosti | Externí závislost | Stav |
 |---|---|---|---|
@@ -174,19 +224,21 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 | `readiness` | View | – (health_daily, activities) | fáze 3 |
 | `costs` | View | – (expenses) | s modulem sheet |
 | `garmin-official` | ActivitySource, HealthSource, WorkoutTarget | oficiální Garmin API | jen pokud bude dostupné |
+| `auth-oidc` | přihlášení přes externího poskytovatele | Authelia / Authentik / jiné OIDC | volitelně |
 
-## 8. Postup přestavby
+## 9. Postup přestavby
 
 1. **Workspace a jádro:** rozdělit současný `core/` na `runlab-core` a `runlab-app`, zavést kanonické
-   tabulky (`source`, `external_id`), registr modulů, plánovač a stránku Moduly. Garmin sync přesunout
-   z jádra do modulu `garmin-bridge`. Výsledek se chová stejně jako dnes.
-2. **Ruční zápis a kalendář plánu v jádru** – ověření, že jádro dává smysl bez modulů.
-3. **Modul `sheet`** (+ n8n workflow, které pošle tabulku).
-4. **Pohledy** (`race-prep`, `progress`, `readiness`, `costs`) a `WorkoutTarget` v `garmin-bridge`
+   tabulky (`source`, `external_id`, `athlete_id`), registr modulů, plánovač, nastavení a stránku Moduly.
+   Garmin sync přesunout z jádra do modulu `garmin-bridge`.
+2. **Přístup:** uživatelé, role, přihlášení, první spuštění s jednorázovým kódem, API tokeny, audit.
+   Od tohoto kroku je každá stránka a API za přihlášením.
+3. **Ruční zápis a kalendář plánu v jádru** – ověření, že jádro dává smysl bez modulů.
+4. **Modul `sheet`** (+ n8n workflow, které tabulku pošle s API tokenem s oprávněním `sheet:import`).
+5. **Pohledy** (`race-prep`, `progress`, `readiness`, `costs`) a `WorkoutTarget` v `garmin-bridge`
    jako náhrada Notion v toku plán → hodinky (viz ROADMAP).
 
-## 9. Otevřené otázky
+## 10. Rozhodnutí
 
-- Konfigurace modulů: jen soubor `runlab.toml` + env, nebo i úprava z webu (pak se ukládá do `data/`)?
-  Návrh: zapnutí/vypnutí a netajná nastavení z webu, tajné hodnoty jen env.
-- Zda chceš na webu přihlášení (dnes žádné, jen domácí síť / VPN).
+- 2026-12-21: zapnutí modulů a netajná nastavení z webu, tajné hodnoty jen env.
+- 2026-12-21: řízení přístupu od začátku (účty, role, API tokeny, audit), i když je aplikace zatím pro jednoho.
