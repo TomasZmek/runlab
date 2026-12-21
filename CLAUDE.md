@@ -21,5 +21,8 @@ cd core && RUNLAB_DATA=/tmp/runlab GARMIN_URL=http://127.0.0.1:8000 GARMIN_API_K
 ```
 Mock vrací vymyšlené aktivity a zdraví. Nové endpointy mostu doplňovat i do mocku.
 
+## Repozitář
+Git repozitář je ve formátu SHA-256. `actions/checkout` ho neumí, workflow proto stahují kód ručně (`git init --object-format=sha256`).
+
 ## Kontroly
 `cd garmin && python -m unittest -v`, `cd core && cargo build && cargo test && cargo clippy` (první build kvůli Polars ~2 min).
