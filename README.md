@@ -59,6 +59,14 @@ Schémata jsou v `crates/runlab-core/src/schema.rs` (popis v docs/BLUEPRINT.md k
 
 Analytika (týdenní a měsíční objem) jsou lazy dotazy v Polars (`group_by`, `agg`, `sort`).
 
+## Moduly
+
+Modul implementuje trait `runlab_core::module::Module` (manifest, kontrola konfigurace, routy, widgety)
+a zaregistruje se ve funkci `modules()` v `crates/runlab-app/src/main.rs`. Zapíná a vypíná se za běhu
+na stránce `/moduly`; stav a netajná nastavení se ukládají do `data/settings.json`. Tajné hodnoty
+(klíče) se čtou jen z env, web u nich ukáže jen „nastaveno / chybí“. Vypnutý modul nemá menu, widgety
+ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
+
 ## Synchronizace
 
 - při startu a pak každých 30 minut, nebo ručně tlačítkem (`POST /sync`)
@@ -74,6 +82,8 @@ Analytika (týdenní a měsíční objem) jsou lazy dotazy v Polars (`group_by`,
 | `GET /activities` | posledních 300 aktivit |
 | `GET /api/volume?period=week\|month` | JSON: období, km, hodiny, počet běhů |
 | `POST /sync` | spustí synchronizaci |
+| `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
+| `/m/<modul>/…` | stránky modulů (u vypnutého modulu 404) |
 | `GET /health` | `ok` |
 
 Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují.

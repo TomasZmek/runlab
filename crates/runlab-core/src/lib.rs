@@ -2,6 +2,9 @@
 pub mod activities;
 pub mod health;
 mod migrate;
+pub mod module;
+pub mod runtime;
 pub mod schema;
+pub mod settings;
 pub mod store;
 pub mod web;

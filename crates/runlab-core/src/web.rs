@@ -83,13 +83,18 @@ pub fn bars_svg(labels: &[String], vals: &[Option<f64>]) -> String {
 
 pub const CSS: &str = "body{font:15px system-ui;max-width:980px;margin:1rem auto;padding:0 1rem;color:#111}\
 table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}td,th{padding:.3rem .5rem;border-bottom:1px solid #ddd;text-align:right}\
-td:first-child,th:first-child,td.l,th.l{text-align:left}h2{margin:1.5rem 0 .3rem}nav a{margin-right:1rem}\
+td:first-child,th:first-child,td.l,th.l{text-align:left}h2{margin:1.5rem 0 .3rem}h3{margin:1.2rem 0 .2rem}nav a{margin-right:1rem}\
 button{font:inherit;padding:.3rem .8rem}.mut{color:#666}";
 
-pub fn page(title: &str, body: String) -> Html<String> {
+/// Stránka se společným layoutem. Menu skládá `Runtime::nav` z jádra a zapnutých modulů.
+pub fn page(nav: &[(String, String)], title: &str, body: String) -> Html<String> {
+    let links: String = nav
+        .iter()
+        .map(|(label, href)| format!("<a href=\"{}\">{}</a>", esc(href), esc(label)))
+        .collect();
     Html(format!(
         "<!doctype html><html lang=\"cs\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{}</title><style>{CSS}</style><nav><a href=\"/\">Přehled</a><a href=\"/activities\">Aktivity</a>\
+         <title>{}</title><style>{CSS}</style><nav>{links}\
          <form method=\"post\" action=\"/sync\" style=\"display:inline\"><button>Synchronizovat</button></form></nav>{body}</html>",
         esc(title)
     ))
