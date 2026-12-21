@@ -1,7 +1,7 @@
 # runlab – poznámky pro vývoj
 
 Osobní self-hosted „lehká Strava“ nad daty z Garmin Connect. Jeden uživatel, běží na domácím NAS
-(amd64 i arm64). Popis architektury je v README.md, plán v docs/ROADMAP.md.
+(amd64 i arm64). Cílová architektura (jádro + moduly) je v docs/BLUEPRINT.md, plán v docs/ROADMAP.md.
 
 ## Pravidla
 - UI, komentáře a commity česky.
