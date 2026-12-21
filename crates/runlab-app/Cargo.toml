@@ -1,0 +1,22 @@
+[package]
+name = "runlab-app"
+description = "Spustitelná aplikace: jádro + zvolené moduly."
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "runlab"
+path = "src/main.rs"
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+polars.workspace = true

@@ -42,3 +42,23 @@ pub fn volume(activities: &DataFrame, period: &str) -> Result<DataFrame> {
         .collect()?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upsert_nahradi_radek_podle_klice() {
+        let dir = std::env::temp_dir().join(format!("runlab-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.parquet");
+        upsert(&path, df!("id" => [1i64, 2], "v" => ["a", "b"]).unwrap(), "id").unwrap();
+        let merged = upsert(&path, df!("id" => [2i64, 3], "v" => ["B", "c"]).unwrap(), "id").unwrap();
+        assert_eq!(merged.height(), 3);
+        let back = read(&path).unwrap().unwrap();
+        let v: Vec<_> = back.column("v").unwrap().str().unwrap().into_iter().flatten().collect();
+        assert!(v.contains(&"B") && !v.contains(&"b"));
+        assert!(!path.with_extension("parquet.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1,6 +1,6 @@
 """Falešný Garmin most s vymyšlenými daty, jen pro lokální test Rust jádra.
 
-Napodobuje garmin/server.py: Bearer klíč a odpovědi zabalené do {"data": …}.
+Napodobuje services/garmin-bridge/server.py: Bearer klíč a odpovědi zabalené do {"data": …}.
 """
 import random
 from datetime import date, timedelta
