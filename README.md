@@ -95,9 +95,40 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
 | `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
 | `/m/<modul>/…` | stránky modulů (u vypnutého modulu 404) |
-| `GET /health` | `ok` |
+| `GET/POST /login`, `POST /odhlasit` | přihlášení a odhlášení |
+| `GET/POST /prvni-spusteni` | vytvoření prvního správce (jen dokud žádný uživatel neexistuje) |
+| `GET/POST /ucet` | změna vlastního hesla |
+| `GET/POST /uzivatele` | správa uživatelů a rolí (jen správce) |
+| `GET/POST /tokeny` | API tokeny (jen správce) |
+| `GET /audit` | audit (jen správce) |
+| `POST /login/kod`, `POST /ucet/2fa` | druhý faktor (TOTP) |
+| `GET /health` | `ok` (veřejné, pro healthcheck) |
 
 Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují.
+
+## Přístup
+
+Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou jen `/login`, `/prvni-spusteni` a `/health`.
+
+- **První spuštění:** dokud neexistuje uživatel, web nabídne jen vytvoření správce, a to s jednorázovým
+  kódem, který runlab vypíše do logu kontejneru (`jednorázový kód: …`).
+- **Role:** správce (vše), sportovec (vlastní data, synchronizace, čtení nastavení), trenér (čtení dat,
+  zápis do plánu), jen čtení. Oprávnění `oblast:akce` kontroluje jedna vrstva pro všechny routy
+  (`runlab_core::auth::required_permission`), routy modulů `/m/<id>/…` chtějí `<id>:read` / `<id>:write`.
+- **Relace:** na serveru (`data/auth/`, přežije restart), cookie `HttpOnly`, `SameSite=Strict`,
+  `Secure` za HTTPS proxy (`X-Forwarded-Proto: https`). Formuláře nesou CSRF token (doplní ho jádro samo).
+- **Hesla:** Argon2id, aspoň 10 znaků. Po 5 špatných pokusech je účet na 15 minut zamčený,
+  z jedné adresy max. 20 neúspěchů za 15 minut.
+- **Druhý faktor (TOTP):** volitelně na stránce Účet: QR kód pro aplikaci (Aegis, Google Authenticator,
+  1Password, Bitwarden…), 10 jednorázových záložních kódů. Kód nejde použít dvakrát, špatné kódy se počítají
+  do zámku účtu. Správce ho může uživateli vypnout na stránce Uživatelé.
+- **API tokeny** (stránka Tokeny, správce) pro n8n a skripty: hlavička `Authorization: Bearer rl_…`,
+  rozsah oprávnění (`activities:read`, `jobs:run`, `oblast:*`…), volitelná platnost. Token nesmí víc než role
+  uživatele, který ho vytvořil; ukládá se jen otisk, hodnota se ukáže jednou. CSRF se u tokenu nekontroluje.
+- **Audit** (stránka Audit, správce): přihlášení i neúspěšná, změny účtů, rolí, tokenů a modulů, ruční
+  spuštění jobů. Bez hesel, tokenů a dat; `data/auth/audit.jsonl`.
+- **Obnova přístupu:** v terminálu kontejneru `runlab admin reset-password <jméno>` (vypíše nové heslo,
+  zruší relace), `runlab admin disable-2fa <jméno>` (ztracený telefon), přehled účtů `runlab admin users`.
 
 ## Konfigurace (proměnné prostředí)
 

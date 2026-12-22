@@ -111,6 +111,8 @@ impl ModuleConfig {
 pub struct Widget {
     pub title: String,
     pub html: String,
+    /// Oprávnění potřebné k zobrazení (např. `costs:read`); `None` = každý přihlášený.
+    pub permission: Option<&'static str>,
 }
 
 pub trait Module: Send + Sync + 'static {

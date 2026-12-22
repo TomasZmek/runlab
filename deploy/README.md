@@ -20,7 +20,7 @@ Soubory: `docker-compose.yml` (neměnit) a `.env.example` (vzor nastavení).
 
 | Proměnná | Příklad | Význam |
 |---|---|---|
-| `RUNLAB_VERSION` | `v0.1.0` | verze obrazů; aktualizace = změnit a znovu nasadit |
+| `RUNLAB_VERSION` | `v0.2.0` | verze obrazů; aktualizace = změnit a znovu nasadit |
 | `GARMIN_API_KEY` | (tajné) | klíč mostu, aspoň 32 znaků, **stejný jako v n8n** |
 | `GARMIN_TOKENS_DIR` | `/volume1/docker/garmin-connect/tokens` | složka s Garmin tokenem |
 | `GARMINTOKENS` | `/data/tokens` | cesta k tokenu v kontejneru, měň jen podle starého kontejneru |
@@ -51,7 +51,7 @@ Starý kontejner nemažeme, jen odstavíme, ať jde kdykoli vrátit.
 5. **Kontrola n8n**: workflow „plan do Garmin hodinek“ spusť ručně s `dryRun: true`
    v uzlu Nastaveni (čte Garmin, nic nezapíše).
 6. **Kontrola runlabu**: `http://<nas>:8080`, stránka Joby: první synchronizace aktivit a zdraví
-   proběhne do minuty po startu.
+   proběhne do minuty po startu. Od verze v0.2.0 web nejdřív chce vytvořit správce (viz Přihlášení).
 
 **Návrat zpět**: stack zastav, `garmin-connect-old` přejmenuj zpět na `garmin-connect` a spusť.
 Až nový most pár dní běží bez problémů, starý kontejner smaž.
@@ -73,8 +73,20 @@ V `.env` (proměnných stacku) změň `RUNLAB_VERSION` na nové vydání a stack
 (`docker compose pull && docker compose up -d`). Data zůstávají ve svazcích, případné migrace
 formátu proběhnou při startu a nechají zálohu `*.v0.parquet`.
 
+## Přihlášení (od v0.2.0)
+
+Při prvním startu runlab vypíše do logu kontejneru `runlab` řádek
+`první spuštění: … jednorázový kód: XXXXXXXXXXXX`. Otevři `http://<nas>:8080`, zadej kód a vytvoř
+správce. Další účty (třeba trenérku jen pro čtení) přidáš na stránce Uživatelé.
+
+Doporučený druhý faktor zapneš na stránce Účet (QR kód pro aplikaci v telefonu, záložní kódy si ulož).
+
+Zapomenuté heslo: terminál do kontejneru `runlab` a `runlab admin reset-password <jméno>`.
+Ztracený telefon (a žádný záložní kód): `runlab admin disable-2fa <jméno>`.
+
 ## Zabezpečení
 
-- runlab zatím nemá přihlášení (krok 2): port 8080 jen v domácí síti nebo přes VPN.
+- Do v0.2.0 runlab nemá přihlášení. I s ním patří port 8080 jen do domácí sítě nebo VPN; HTTPS dělá
+  reverzní proxy na NASu (pak se cookie posílá jen přes HTTPS).
 - Most nemá publikovaný port, je dostupný jen v sítích `runlab` a `garmin-bridge`.
 - Tajné hodnoty jen v `.env` / proměnných stacku.

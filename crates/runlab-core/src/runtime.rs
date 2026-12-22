@@ -1,5 +1,7 @@
 //! Běhové prostředí jádra: úložiště, nastavení a registr modulů (zapnutí/vypnutí za běhu).
 use crate::{
+    audit::audit,
+    auth,
     jobs::{self, Event, JobSpec, RunResult, Scheduler},
     module::{Module, ModuleConfig, Widget},
     settings::{ModuleSettings, Settings},
@@ -9,7 +11,7 @@ use crate::{
 use anyhow::{anyhow, bail, Result};
 use axum::{
     extract::{Path as UrlPath, Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -209,6 +211,8 @@ impl Runtime {
         }
         nav.push(("Joby".into(), "/joby".into()));
         nav.push(("Moduly".into(), "/moduly".into()));
+        // odkazy, na které uživatel nemá oprávnění, se nezobrazí (vynucuje to auth::protect)
+        nav.retain(|(_, path)| auth::required_permission(&Method::GET, path).is_none_or(|p| auth::may(&p)));
         nav
     }
 
@@ -217,7 +221,11 @@ impl Runtime {
     }
 
     pub fn widgets(&self) -> Vec<Widget> {
-        self.enabled().iter().flat_map(|m| m.widgets(self)).collect()
+        self.enabled()
+            .iter()
+            .flat_map(|m| m.widgets(self))
+            .filter(|w| w.permission.is_none_or(auth::may))
+            .collect()
     }
 
     /// Routy jádra pro správu modulů a routy všech modulů pod `/m/<id>`.
@@ -257,14 +265,20 @@ fn bad(e: anyhow::Error) -> Response {
 
 async fn enable(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
     match rt.set_enabled(&id, true) {
-        Ok(_) => Redirect::to("/moduly").into_response(),
+        Ok(_) => {
+            audit("modul-zapnut", &id);
+            Redirect::to("/moduly").into_response()
+        }
         Err(e) => bad(e),
     }
 }
 
 async fn disable(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
     match rt.set_enabled(&id, false) {
-        Ok(_) => Redirect::to("/moduly").into_response(),
+        Ok(_) => {
+            audit("modul-vypnut", &id);
+            Redirect::to("/moduly").into_response()
+        }
         Err(e) => bad(e),
     }
 }
@@ -275,7 +289,11 @@ async fn save_config(
     Form(values): Form<BTreeMap<String, String>>,
 ) -> Response {
     match rt.set_config(&id, &values) {
-        Ok(_) => Redirect::to("/moduly").into_response(),
+        Ok(_) => {
+            // jen názvy polí, ne hodnoty
+            audit("modul-nastaveni", &format!("{id}: {}", values.keys().cloned().collect::<Vec<_>>().join(", ")));
+            Redirect::to("/moduly").into_response()
+        }
         Err(e) => bad(e),
     }
 }
@@ -286,13 +304,17 @@ async fn save_trust(State(rt): State<Arc<Runtime>>, Form(f): Form<BTreeMap<Strin
         .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
         .unwrap_or_default();
     match rt.set_trust(order) {
-        Ok(()) => Redirect::to("/moduly").into_response(),
+        Ok(()) => {
+            audit("duvera-zdroju", f.get("trust").map(String::as_str).unwrap_or(""));
+            Redirect::to("/moduly").into_response()
+        }
         Err(e) => bad(e),
     }
 }
 
 /// Tlačítko Synchronizovat: hned spustí všechny joby zapnutých modulů.
 async fn sync_all(State(rt): State<Arc<Runtime>>) -> Response {
+    audit("synchronizace", "");
     let results = jobs::run_all(&rt).await;
     let mut b = String::from("<h2>Synchronizace</h2>");
     if results.is_empty() {
@@ -315,6 +337,7 @@ async fn sync_all(State(rt): State<Arc<Runtime>>) -> Response {
 }
 
 async fn run_job_now(State(rt): State<Arc<Runtime>>, UrlPath((module, job)): UrlPath<(String, String)>) -> Response {
+    audit("job-spusten", &format!("{module}/{job}"));
     match jobs::run_job(&rt, &module, &job).await {
         RunResult::Skipped => (StatusCode::CONFLICT, "job neběží: modul je vypnutý, job neexistuje nebo už běží").into_response(),
         _ => Redirect::to("/joby").into_response(),

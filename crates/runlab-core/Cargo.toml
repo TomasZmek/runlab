@@ -12,6 +12,13 @@ chrono.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 tokio.workspace = true
+argon2.workspace = true
+rand.workspace = true
+sha2.workspace = true
+sha1.workspace = true
+hmac.workspace = true
+qrcode.workspace = true
+form_urlencoded.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
