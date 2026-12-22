@@ -1,27 +1,18 @@
-//! Ruční zápis (#15): aktivita, položka plánu a závod se zdrojem `manual`.
+//! Ruční zápis (#15): aktivita, položka plánu a závod se zdrojem `manual` (převody hodnot pro JSON API).
 //!
 //! Patří do jádra, aby runlab dával smysl i bez modulů (BLUEPRINT kap. 9, krok 3). Zapisuje do
 //! kanonických tabulek přes `store::upsert`; smazat jde jen ručně zapsané záznamy. Stav, RPE a pocity
 //! položky plánu jdou upravit u každého zdroje (plán od trenérky vyplňuje sportovec).
 use crate::{
-    audit::audit,
-    auth::may,
     runtime::Runtime,
-    schema::{record_id, Table, ACTIVITIES, DEFAULT_ATHLETE, PLAN_ENTRIES, RACES, SOURCE_MANUAL},
-    web::{col_f64, col_str, esc, hms, num},
+    schema::{record_id, Table, DEFAULT_ATHLETE, SOURCE_MANUAL},
+    web::col_str,
 };
 use anyhow::{anyhow, bail, Result};
-use axum::{
-    extract::{Path as UrlPath, State},
-    http::StatusCode,
-    response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
-    Form, Router,
-};
-use chrono::{Datelike, Local, NaiveDate, NaiveTime};
+use chrono::{Datelike, NaiveDate, NaiveTime};
 use polars::prelude::*;
 use rand::{rngs::OsRng, RngCore};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 pub(crate) type F = BTreeMap<String, String>;
 
@@ -44,18 +35,6 @@ pub const PLAN_STATUS: &[(&str, &str)] =
 
 fn label<'a>(list: &'a [(&str, &'a str)], key: &str) -> &'a str {
     list.iter().find(|(k, _)| *k == key).map(|(_, l)| *l).unwrap_or("")
-}
-
-pub fn router(rt: Arc<Runtime>) -> Router {
-    Router::new()
-        .route("/aktivity/nova", get(activity_page).post(activity_create))
-        .route("/aktivity/{id}/smazat", post(activity_delete))
-        .route("/plan", get(plan_page).post(plan_create))
-        .route("/plan/{id}", get(plan_edit_page).post(plan_update))
-        .route("/plan/{id}/smazat", post(plan_delete))
-        .route("/zavody", get(races_page).post(race_create))
-        .route("/zavody/{id}/smazat", post(race_delete))
-        .with_state(rt)
 }
 
 // ---------- převody hodnot z formuláře ----------
@@ -218,232 +197,6 @@ pub fn race_row(f: &F) -> Result<DataFrame> {
     )?)
 }
 
-// ---------- stránky ----------
-
-fn msg_html(msg: Option<(&str, bool)>) -> String {
-    msg.map(|(m, ok)| format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(m))).unwrap_or_default()
-}
-
-fn options(list: &[(&str, &str)], selected: &str) -> String {
-    list.iter()
-        .map(|(k, l)| format!("<option value=\"{k}\"{}>{l}</option>", if *k == selected { " selected" } else { "" }))
-        .collect()
-}
-
-fn today() -> String {
-    Local::now().date_naive().to_string()
-}
-
-fn bad(body: Html<String>) -> Response {
-    (StatusCode::BAD_REQUEST, body).into_response()
-}
-
-fn delete_button(path: &str) -> String {
-    format!(
-        "<form method=\"post\" action=\"{path}\" style=\"display:inline\" onsubmit=\"return confirm('Opravdu smazat?')\"><button>Smazat</button></form>"
-    )
-}
-
-fn activity_view(rt: &Runtime, msg: Option<(&str, bool)>) -> Html<String> {
-    let mut b = format!(
-        "<h2>Nová aktivita</h2>{}<form method=\"post\" action=\"/aktivity/nova\">\
-         <p><label>Datum<br><input name=\"date\" type=\"date\" value=\"{}\" required></label> \
-         <label>Čas začátku<br><input name=\"time\" type=\"time\"></label> \
-         <label>Typ<br><select name=\"type\">{}</select></label></p>\
-         <p><label>Název<br><input name=\"name\" size=\"40\" placeholder=\"např. Lehký běh\"></label></p>\
-         <p><label>Vzdálenost (km)<br><input name=\"distance_km\" inputmode=\"decimal\" size=\"8\"></label> \
-         <label>Doba (h:mm:ss)<br><input name=\"duration\" size=\"8\" placeholder=\"0:45:00\"></label> \
-         <label>Prům. tep<br><input name=\"avg_hr\" inputmode=\"numeric\" size=\"5\"></label> \
-         <label>Max. tep<br><input name=\"max_hr\" inputmode=\"numeric\" size=\"5\"></label> \
-         <label>Převýšení (m)<br><input name=\"elevation_m\" inputmode=\"numeric\" size=\"6\"></label> \
-         <label>kcal<br><input name=\"kcal\" inputmode=\"numeric\" size=\"6\"></label></p>\
-         <p><button>Uložit</button></p></form>",
-        msg_html(msg),
-        today(),
-        options(ACTIVITY_TYPES, "running")
-    );
-    if let Ok(Some(df)) = rt.store.read(&ACTIVITIES) {
-        let df = df
-            .lazy()
-            .filter(col("source").eq(lit(SOURCE_MANUAL)))
-            .sort(["start"], SortMultipleOptions::default().with_order_descending(true))
-            .limit(50)
-            .collect()
-            .unwrap_or_default();
-        if df.height() > 0 {
-            let (id, start, name, typ) = (col_str(&df, "id"), col_str(&df, "start"), col_str(&df, "name"), col_str(&df, "type"));
-            let (dist, dur) = (col_f64(&df, "distance_m"), col_f64(&df, "duration_s"));
-            b += "<h3>Ručně zapsané</h3><table><tr><th>Datum</th><th class=\"l\">Název</th><th class=\"l\">Typ</th><th>km</th><th>čas</th><th></th></tr>";
-            for i in 0..df.height() {
-                b += &format!(
-                    "<tr><td>{}</td><td class=\"l\">{}</td><td class=\"l mut\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    esc(start[i].get(..16).unwrap_or(&start[i])),
-                    esc(&name[i]),
-                    esc(label(ACTIVITY_TYPES, &typ[i])),
-                    num(dist[i].map(|d| d / 1000.0), 2),
-                    hms(dur[i]),
-                    delete_button(&format!("/aktivity/{}/smazat", esc(&id[i])))
-                );
-            }
-            b += "</table>";
-        }
-    }
-    rt.page("Nová aktivita", b)
-}
-
-async fn activity_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
-    activity_view(&rt, None)
-}
-
-async fn activity_create(State(rt): State<Arc<Runtime>>, Form(f): Form<F>) -> Response {
-    match activity_row(&f).and_then(|row| rt.store.upsert(&ACTIVITIES, row)) {
-        Ok(_) => {
-            audit("aktivita-zapsana", fv(&f, "date"));
-            activity_view(&rt, Some(("Aktivita uložena.", true))).into_response()
-        }
-        Err(e) => bad(activity_view(&rt, Some((&format!("{e:#}"), false)))),
-    }
-}
-
-async fn activity_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    match delete_manual(&rt, &ACTIVITIES, &id) {
-        Ok(()) => {
-            audit("data-smazano", &format!("activities {id}"));
-            activity_view(&rt, Some(("Aktivita smazána.", true))).into_response()
-        }
-        Err(e) => bad(activity_view(&rt, Some((&format!("{e:#}"), false)))),
-    }
-}
-
-/// Plán: nadcházející položky a posledních 8 týdnů.
-fn plan_view(rt: &Runtime, msg: Option<(&str, bool)>) -> Html<String> {
-    let mut b = format!("<h2>Plán</h2>{}", msg_html(msg));
-    let from = (Local::now().date_naive() - chrono::Duration::weeks(8)).to_string();
-    let rows = rt
-        .store
-        .read(&PLAN_ENTRIES)
-        .ok()
-        .flatten()
-        .and_then(|df| df.lazy().filter(col("date").gt_eq(lit(from))).sort(["date"], SortMultipleOptions::default()).collect().ok());
-    match rows.filter(|df| df.height() > 0) {
-        None => b += "<p class=\"mut\">Žádné položky plánu.</p>",
-        Some(df) => {
-            let (id, date, txt, st, src, feel) = (
-                col_str(&df, "id"),
-                col_str(&df, "date"),
-                col_str(&df, "text"),
-                col_str(&df, "status"),
-                col_str(&df, "source"),
-                col_str(&df, "feeling"),
-            );
-            let rpe = col_f64(&df, "rpe");
-            let edit = may("plan:write");
-            b += "<table><tr><th>Datum</th><th class=\"l\">Trénink</th><th class=\"l\">Stav</th><th>RPE</th><th class=\"l\">Pocity</th><th class=\"l\">Zdroj</th><th></th></tr>";
-            for i in 0..df.height() {
-                let today_cls = if date[i] == today() { " style=\"font-weight:bold\"" } else { "" };
-                b += &format!(
-                    "<tr{today_cls}><td>{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{}</td><td class=\"l mut\">{}</td><td class=\"l mut\">{}</td><td>{}</td></tr>",
-                    esc(&date[i]),
-                    esc(&txt[i]),
-                    esc(label(PLAN_STATUS, &st[i])),
-                    num(rpe[i], 0),
-                    esc(&feel[i]),
-                    esc(&src[i]),
-                    if edit { format!("<a href=\"/plan/{}\">Upravit</a>", esc(&id[i])) } else { String::new() }
-                );
-            }
-            b += "</table>";
-        }
-    }
-    if may("plan:write") {
-        b += &format!(
-            "<h3>Nová položka plánu</h3><form method=\"post\" action=\"/plan\">\
-             <p><label>Datum<br><input name=\"date\" type=\"date\" value=\"{}\" required></label></p>\
-             <p><label>Trénink<br><textarea name=\"text\" rows=\"3\" cols=\"60\" required placeholder=\"např. 10 km volně, 6× rovinka\"></textarea></label></p>\
-             <p><button>Přidat</button></p></form>",
-            today()
-        );
-    }
-    rt.page("Plán", b)
-}
-
-async fn plan_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
-    plan_view(&rt, None)
-}
-
-async fn plan_create(State(rt): State<Arc<Runtime>>, Form(f): Form<F>) -> Response {
-    match plan_row(&f).and_then(|row| rt.store.upsert(&PLAN_ENTRIES, row)) {
-        Ok(_) => {
-            audit("plan-zapsan", fv(&f, "date"));
-            plan_view(&rt, Some(("Položka přidána.", true))).into_response()
-        }
-        Err(e) => bad(plan_view(&rt, Some((&format!("{e:#}"), false)))),
-    }
-}
-
-fn plan_edit_view(rt: &Runtime, id: &str, msg: Option<(&str, bool)>) -> Result<Html<String>> {
-    let row = find(rt, &PLAN_ENTRIES, id)?.ok_or_else(|| anyhow!("položka plánu neexistuje"))?;
-    let s = |k: &str| col_str(&row, k).into_iter().next().unwrap_or_default();
-    let manual = s("source") == SOURCE_MANUAL;
-    let rpe = num(col_f64(&row, "rpe").first().copied().flatten(), 0).replace('–', "");
-    // aktivity téhož dne k propojení
-    let acts = rt
-        .store
-        .read(&ACTIVITIES)?
-        .and_then(|df| df.lazy().filter(col("date").eq(lit(s("date")))).collect().ok())
-        .unwrap_or_default();
-    let linked = s("activity_id");
-    let mut act_opts = String::from("<option value=\"\">–</option>");
-    let (aid, aname, adist) = (col_str(&acts, "id"), col_str(&acts, "name"), col_f64(&acts, "distance_m"));
-    for i in 0..acts.height() {
-        act_opts += &format!(
-            "<option value=\"{}\"{}>{} ({} km)</option>",
-            esc(&aid[i]),
-            if aid[i] == linked { " selected" } else { "" },
-            esc(&aname[i]),
-            num(adist[i].map(|d| d / 1000.0), 1)
-        );
-    }
-    let head = if manual {
-        format!(
-            "<p><label>Datum<br><input name=\"date\" type=\"date\" value=\"{}\" required></label></p>\
-             <p><label>Trénink<br><textarea name=\"text\" rows=\"3\" cols=\"60\" required>{}</textarea></label></p>",
-            esc(&s("date")),
-            esc(&s("text"))
-        )
-    } else {
-        format!(
-            "<p><b>{}</b>: {}</p><p class=\"mut\">Zdroj {}: datum a text se mění ve zdroji.</p>",
-            esc(&s("date")),
-            esc(&s("text")),
-            esc(&s("source"))
-        )
-    };
-    let mut b = format!(
-        "<h2>Položka plánu</h2>{}<form method=\"post\" action=\"/plan/{}\">{head}\
-         <p><label>Stav<br><select name=\"status\">{}</select></label> \
-         <label>RPE (1–10)<br><input name=\"rpe\" inputmode=\"numeric\" size=\"4\" value=\"{rpe}\"></label> \
-         <label>Aktivita<br><select name=\"activity_id\">{act_opts}</select></label></p>\
-         <p><label>Pocity<br><textarea name=\"feeling\" rows=\"3\" cols=\"60\">{}</textarea></label></p>\
-         <p><button>Uložit</button> <a href=\"/plan\">Zpět</a></p></form>",
-        msg_html(msg),
-        esc(id),
-        options(PLAN_STATUS, &s("status")),
-        esc(&s("feeling"))
-    );
-    if manual {
-        b += &delete_button(&format!("/plan/{}/smazat", esc(id)));
-    }
-    Ok(rt.page("Položka plánu", b))
-}
-
-async fn plan_edit_page(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    match plan_edit_view(&rt, &id, None) {
-        Ok(h) => h.into_response(),
-        Err(e) => (StatusCode::NOT_FOUND, format!("{e:#}")).into_response(),
-    }
-}
-
 /// Úprava položky: stav, RPE, pocity a vazba na aktivitu vždy, datum a text jen u ručních.
 pub fn plan_update_row(old: &DataFrame, f: &F) -> Result<DataFrame> {
     let manual = col_str(old, "source").first().map(String::as_str) == Some(SOURCE_MANUAL);
@@ -467,108 +220,14 @@ pub fn plan_update_row(old: &DataFrame, f: &F) -> Result<DataFrame> {
     Ok(row)
 }
 
-async fn plan_update(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>, Form(f): Form<F>) -> Response {
-    let res = find(&rt, &PLAN_ENTRIES, &id)
-        .and_then(|r| r.ok_or_else(|| anyhow!("položka plánu neexistuje")))
-        .and_then(|old| plan_update_row(&old, &f))
-        .and_then(|row| rt.store.upsert(&PLAN_ENTRIES, row));
-    match res {
-        Ok(_) => {
-            audit("plan-upraven", &id);
-            Redirect::to("/plan").into_response()
-        }
-        Err(e) => match plan_edit_view(&rt, &id, Some((&format!("{e:#}"), false))) {
-            Ok(h) => (StatusCode::BAD_REQUEST, h).into_response(),
-            Err(e) => (StatusCode::NOT_FOUND, format!("{e:#}")).into_response(),
-        },
-    }
-}
-
-async fn plan_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    match delete_manual(&rt, &PLAN_ENTRIES, &id) {
-        Ok(()) => {
-            audit("data-smazano", &format!("plan_entries {id}"));
-            plan_view(&rt, Some(("Položka smazána.", true))).into_response()
-        }
-        Err(e) => bad(plan_view(&rt, Some((&format!("{e:#}"), false)))),
-    }
-}
-
-fn races_view(rt: &Runtime, msg: Option<(&str, bool)>) -> Html<String> {
-    let mut b = format!("<h2>Závody</h2>{}", msg_html(msg));
-    let df = rt
-        .store
-        .read(&RACES)
-        .ok()
-        .flatten()
-        .and_then(|df| df.lazy().sort(["date"], SortMultipleOptions::default()).collect().ok())
-        .unwrap_or_default();
-    if df.height() == 0 {
-        b += "<p class=\"mut\">Žádné závody.</p>";
-    } else {
-        let (id, date, name, note, src) =
-            (col_str(&df, "id"), col_str(&df, "date"), col_str(&df, "name"), col_str(&df, "note"), col_str(&df, "source"));
-        let (dist, goal) = (col_f64(&df, "distance_m"), col_f64(&df, "goal_time_s"));
-        let now = today();
-        let edit = may("plan:write");
-        b += "<table><tr><th>Datum</th><th class=\"l\">Závod</th><th>km</th><th>cíl</th><th>za</th><th class=\"l\">Poznámka</th><th></th></tr>";
-        for i in 0..df.height() {
-            let days = match (parse_date(&date[i]), parse_date(&now)) {
-                (Ok(d), Ok(n)) if d >= n => format!("{} dní", (d - n).num_days()),
-                _ => "–".into(),
-            };
-            b += &format!(
-                "<tr><td>{}</td><td class=\"l\">{}</td><td>{}</td><td>{}</td><td>{days}</td><td class=\"l mut\">{}</td><td>{}</td></tr>",
-                esc(&date[i]),
-                esc(&name[i]),
-                num(dist[i].map(|d| d / 1000.0), 2),
-                hms(goal[i]),
-                esc(&note[i]),
-                if edit && src[i] == SOURCE_MANUAL { delete_button(&format!("/zavody/{}/smazat", esc(&id[i]))) } else { String::new() }
-            );
-        }
-        b += "</table>";
-    }
-    if may("plan:write") {
-        b += "<h3>Nový závod</h3><form method=\"post\" action=\"/zavody\">\
-              <p><label>Datum<br><input name=\"date\" type=\"date\" required></label> \
-              <label>Název<br><input name=\"name\" size=\"40\" required></label></p>\
-              <p><label>Vzdálenost (km)<br><input name=\"distance_km\" inputmode=\"decimal\" size=\"8\"></label> \
-              <label>Cílový čas (h:mm:ss)<br><input name=\"goal_time\" size=\"8\"></label></p>\
-              <p><label>Poznámka<br><textarea name=\"note\" rows=\"2\" cols=\"60\"></textarea></label></p>\
-              <p><button>Přidat</button></p></form>";
-    }
-    rt.page("Závody", b)
-}
-
-async fn races_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
-    races_view(&rt, None)
-}
-
-async fn race_create(State(rt): State<Arc<Runtime>>, Form(f): Form<F>) -> Response {
-    match race_row(&f).and_then(|row| rt.store.upsert(&RACES, row)) {
-        Ok(_) => {
-            audit("zavod-zapsan", fv(&f, "name").trim());
-            races_view(&rt, Some(("Závod přidán.", true))).into_response()
-        }
-        Err(e) => bad(races_view(&rt, Some((&format!("{e:#}"), false)))),
-    }
-}
-
-async fn race_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    match delete_manual(&rt, &RACES, &id) {
-        Ok(()) => {
-            audit("data-smazano", &format!("races {id}"));
-            races_view(&rt, Some(("Závod smazán.", true))).into_response()
-        }
-        Err(e) => bad(races_view(&rt, Some((&format!("{e:#}"), false)))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{tests::TempDir, Store};
+    use crate::{
+        schema::{ACTIVITIES, PLAN_ENTRIES},
+        store::{tests::TempDir, Store},
+        web::col_f64,
+    };
 
     fn form(pairs: &[(&str, &str)]) -> F {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

@@ -14,9 +14,9 @@ use axum::{
     Router,
 };
 use runlab_core::{
-    module::{Capability, ConfigField, Manifest, Module, ModuleConfig, Widget},
+    module::{Capability, ConfigField, Manifest, Module, ModuleConfig},
     runtime::Runtime,
-    web::{col_f64, esc},
+    web::col_f64,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,9 +36,6 @@ const MAX_TILE_BYTES: usize = 2 * 1024 * 1024;
 /// Nejvíc bodů trasy poslaných do stránky.
 const MAX_POINTS: usize = 1500;
 
-const LEAFLET_JS: &str = include_str!("../assets/leaflet.js");
-const LEAFLET_CSS: &str = include_str!("../assets/leaflet.css");
-const MAPA_JS: &str = include_str!("../assets/mapa.js");
 
 static MANIFEST: Manifest = Manifest {
     id: ID,
@@ -174,18 +171,6 @@ pub fn route(lat: &[Option<f64>], lon: &[Option<f64>]) -> Vec<(f64, f64)> {
     out
 }
 
-pub fn panel_html(pts: &[(f64, f64)]) -> String {
-    let json: String = pts.iter().map(|(a, b)| format!("[{a:.5},{b:.5}]")).collect::<Vec<_>>().join(",");
-    let base = format!("/m/{ID}");
-    format!(
-        "<link rel=\"stylesheet\" href=\"{base}/static/leaflet.css\">\
-         <div id=\"rl-mapa\" data-trasa=\"{}\" data-dlazdice=\"{base}/dlazdice\" style=\"height:380px;border:1px solid #ddd\"></div>\
-         <script src=\"{base}/static/leaflet.js\"></script><script src=\"{base}/static/mapa.js\"></script>\
-         <noscript><p class=\"mut\">Mapa potřebuje JavaScript.</p></noscript>",
-        esc(&format!("[{json}]"))
-    )
-}
-
 #[derive(Clone)]
 struct Ctx {
     rt: Arc<Runtime>,
@@ -203,10 +188,6 @@ async fn tile_route(State(c): State<Ctx>, UrlPath((z, x, y)): UrlPath<(u32, u32,
         Ok(b) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("dlaždici se nepodařilo načíst: {e:#}")).into_response(),
     }
-}
-
-fn asset(ct: &'static str, body: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, max-age=86400")], body).into_response()
 }
 
 impl Module for ActivityMap {
@@ -229,9 +210,6 @@ impl Module for ActivityMap {
         Some(
             Router::new()
                 .route("/dlazdice/{z}/{x}/{y}", get(tile_route))
-                .route("/static/leaflet.js", get(|| async { asset("text/javascript; charset=utf-8", LEAFLET_JS) }))
-                .route("/static/leaflet.css", get(|| async { asset("text/css; charset=utf-8", LEAFLET_CSS) }))
-                .route("/static/mapa.js", get(|| async { asset("text/javascript; charset=utf-8", MAPA_JS) }))
                 .with_state(ctx),
         )
     }
@@ -248,14 +226,6 @@ impl Module for ActivityMap {
         Some(serde_json::json!({ "tiles": format!("/m/{ID}/dlazdice/{{z}}/{{x}}/{{y}}"), "attribution": attribution, "max_zoom": MAX_ZOOM }))
     }
 
-    fn activity_panels(&self, rt: &Runtime, activity_id: &str) -> Vec<Widget> {
-        let Ok(Some(st)) = rt.store.read_stream(activity_id) else { return vec![] };
-        let pts = route(&col_f64(&st, "lat"), &col_f64(&st, "lon"));
-        if pts.len() < 2 {
-            return vec![];
-        }
-        vec![Widget { title: "Mapa".into(), html: panel_html(&pts), permission: Some("activity-map:read") }]
-    }
 }
 
 #[cfg(test)]
@@ -303,9 +273,6 @@ mod tests {
         let r = route(&many, &vec![Some(14.0); 4000]);
         assert!(r.len() <= MAX_POINTS + 1);
         assert_eq!(r.last().unwrap().0, 50.0 + 3999.0 * 1e-5, "konec trasy zůstane");
-        let h = panel_html(&[(50.0, 14.0), (50.1, 14.1)]);
-        assert!(h.contains("data-trasa=\"[[50.00000,14.00000],[50.10000,14.10000]]\""));
-        assert!(h.contains("/m/activity-map/static/leaflet.js"));
     }
 
     #[tokio::test]
@@ -351,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_z_casove_rady() {
+    fn data_mapy_z_casove_rady() {
         use polars::prelude::*;
         use runlab_core::store::Store;
         let d = tmp("panel");
@@ -363,10 +330,9 @@ mod tests {
         store.write_stream(id, df).unwrap();
         let rt = Runtime::with_env(store, vec![Arc::new(ActivityMap::new().unwrap())], Box::new(|_| None)).unwrap();
         let m = ActivityMap::new().unwrap();
-        let w = m.activity_panels(&rt, id);
-        assert_eq!(w.len(), 1);
-        assert!(w[0].html.contains("[50.00100,14.00100]"));
-        assert!(m.activity_panels(&rt, "garmin-bridge:neni").is_empty());
+        let v = m.activity_data(&rt, id).expect("trasa má dva body");
+        assert!(v.get("tiles").is_some(), "{v}");
+        assert!(m.activity_data(&rt, "garmin-bridge:neni").is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

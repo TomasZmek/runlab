@@ -7,18 +7,17 @@ use anyhow::{bail, Result};
 use axum::{
     extract::{Path as UrlPath, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Json, Redirect, Response},
-    routing::{get, post},
-    Form, Router,
+    response::{IntoResponse, Json, Response},
+    routing::get, Router,
 };
 use chrono::{Datelike, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
     audit::audit,
-    module::{Capability, Manifest, Module, NavEntry, Widget},
+    module::{Capability, Manifest, Module, NavEntry},
     runtime::Runtime,
     schema::{record_id, DEFAULT_ATHLETE, EXPENSES},
-    web::{bars_svg_titled, col_f64, col_str, esc},
+    web::{col_f64, col_str},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -179,115 +178,6 @@ struct YearQuery {
     rok: Option<i32>,
 }
 
-fn table(s: &Summary) -> String {
-    let months = month_totals(s);
-    let mut b = String::from("<table><tr><th class=\"l\">Kategorie</th>");
-    for m in 1..=12 {
-        b += &format!("<th>{m}.</th>");
-    }
-    b += "<th>Celkem</th></tr>";
-    let cell = |v: f64| {
-        if v == 0.0 {
-            "<td class=\"mut\">–</td>".to_string()
-        } else {
-            format!("<td>{}</td>", czk(v).replace("\u{a0}Kč", ""))
-        }
-    };
-    for (cat, row) in &s.by_cat {
-        b += &format!("<tr><td class=\"l\">{}</td>", esc(&label(cat)));
-        for v in row {
-            b += &cell(*v);
-        }
-        b += &format!("<td><b>{}</b></td></tr>", czk(row.iter().sum()));
-    }
-    b += "<tr><th class=\"l\">Celkem</th>";
-    for v in months {
-        b += &cell(v);
-    }
-    b + &format!("<th>{}</th></tr></table>", czk(s.total))
-}
-
-async fn page(State(rt): State<Arc<Runtime>>, Query(q): Query<YearQuery>) -> Response {
-    let ex = match load(&rt) {
-        Ok(e) => e,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Náklady nejdou načíst: {e}")).into_response(),
-    };
-    let this_year = Local::now().year();
-    let mut years: BTreeSet<i32> = ex.iter().map(|e| e.date.year()).collect();
-    years.insert(this_year);
-    let year = q.rok.filter(|y| years.contains(y)).unwrap_or(this_year);
-    let s = summary(&ex, year);
-
-    let mut b = format!("<h2>Náklady {year}</h2><p>");
-    for y in &years {
-        b += &if *y == year { format!("<b>{y}</b> ") } else { format!("<a href=\"?rok={y}\">{y}</a> ") };
-    }
-    b += "</p>";
-    if s.by_cat.is_empty() {
-        b += "<p>Za tento rok žádné výdaje. Platby přicházejí z tabulky trenérky (modul Tabulka), další jde zapsat níž.</p>";
-    } else {
-        let prev = summary(&ex, year - 1).total;
-        b += &format!("<p>Celkem <b>{}</b>", czk(s.total));
-        if prev > 0.0 {
-            b += &format!(" (loni {})", czk(prev));
-        }
-        if s.unpaid > 0.0 {
-            b += &format!(", z toho nezaplaceno podle tabulky {}", czk(s.unpaid));
-        }
-        b += ".</p>";
-        let labels: Vec<String> = (1..=12).map(|m| format!("{year}-{m:02}")).collect();
-        let vals: Vec<Option<f64>> = month_totals(&s).iter().map(|v| Some(*v)).collect();
-        b += &bars_svg_titled(&labels, &vals, &format!("Náklady po měsících {year}"));
-        b += &table(&s);
-    }
-    if s.other_currency > 0 {
-        b += &format!("<p class=\"mut\">{} výdajů v jiné měně než Kč není v součtech.</p>", s.other_currency);
-    }
-
-    b += "<h3>Zapsat výdaj</h3><form method=\"post\"><input type=\"date\" name=\"date\" required value=\"";
-    b += &Local::now().date_naive().to_string();
-    b += "\"> <select name=\"category\">";
-    for c in MANUAL_CATEGORIES {
-        b += &format!("<option value=\"{c}\">{}</option>", esc(&label(c)));
-    }
-    b += "</select> <input name=\"amount\" inputmode=\"decimal\" placeholder=\"Kč\" required size=\"8\"> \
-          <input name=\"note\" placeholder=\"poznámka (např. boty)\" maxlength=\"200\"> <button>Uložit</button></form>";
-
-    let own: Vec<&Expense> = ex.iter().filter(|e| e.source == ID && e.date.year() == year).collect();
-    if !own.is_empty() {
-        b +=
-            "<table><tr><th class=\"l\">Datum</th><th class=\"l\">Kategorie</th><th class=\"l\">Poznámka</th><th>Částka</th><th></th></tr>";
-        for e in own.iter().rev() {
-            b += &format!(
-                "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{}</td>\
-                 <td><form method=\"post\" action=\"/m/costs/{}/smazat\"><button>Smazat</button></form></td></tr>",
-                e.date.format("%-d. %-m. %Y"),
-                esc(&label(&e.category)),
-                esc(&e.note),
-                czk(e.amount),
-                esc(&urlencode(&e.id))
-            );
-        }
-        b += "</table>";
-    }
-    b += "<p class=\"mut\">Platby z tabulky trenérky se mění jen v tabulce; tady jde mazat jen ručně zapsané výdaje.</p>";
-    rt.page("Náklady", b).into_response()
-}
-
-fn urlencode(s: &str) -> String {
-    s.bytes()
-        .map(|c| match c {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (c as char).to_string(),
-            _ => format!("%{c:02X}"),
-        })
-        .collect()
-}
-
-fn err_page(rt: &Runtime, msg: &str) -> Response {
-    (StatusCode::BAD_REQUEST, rt.page("Náklady", format!("<p class=\"err\">{}</p><p><a href=\"/m/costs\">Zpět</a></p>", esc(msg))))
-        .into_response()
-}
-
 #[derive(serde::Serialize)]
 pub struct CategoryRow {
     pub key: String,
@@ -402,33 +292,6 @@ async fn data_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String
     }
 }
 
-async fn create(State(rt): State<Arc<Runtime>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
-    let nonce = format!("{:x}", Local::now().timestamp_nanos_opt().unwrap_or_default());
-    let row = match manual_row(&f, &nonce) {
-        Ok(r) => r,
-        Err(e) => return err_page(&rt, &e.to_string()),
-    };
-    if let Err(e) = rt.store.upsert(&EXPENSES, row) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("Výdaj nejde uložit: {e}")).into_response();
-    }
-    audit("costs-create", f.get("category").map(String::as_str).unwrap_or(""));
-    Redirect::to("/m/costs").into_response()
-}
-
-async fn delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    // jen vlastní záznamy; platby z tabulky by při dalším importu stejně vznikly znovu
-    if !id.starts_with(&format!("{ID}:")) {
-        return err_page(&rt, "Smazat jde jen ručně zapsaný výdaj.");
-    }
-    match rt.store.delete_ids(&EXPENSES, std::slice::from_ref(&id)) {
-        Ok(_) => {
-            audit("costs-delete", &id);
-            Redirect::to("/m/costs").into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Výdaj nejde smazat: {e}")).into_response(),
-    }
-}
-
 pub struct Costs;
 
 impl Module for Costs {
@@ -439,28 +302,12 @@ impl Module for Costs {
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
         Some(
             Router::new()
-                .route("/", get(page).post(create))
-                .route("/{id}/smazat", post(delete))
                 .route("/data", get(data_route).post(data_create))
                 .route("/data/{id}", axum::routing::delete(data_delete))
                 .with_state(rt),
         )
     }
 
-    fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
-        let Ok(ex) = load(rt) else { return vec![] };
-        let today = Local::now().date_naive();
-        let s = summary(&ex, today.year());
-        if s.total == 0.0 {
-            return vec![];
-        }
-        let month = month_totals(&s)[today.month0() as usize];
-        vec![Widget {
-            title: format!("Náklady {}", today.year()),
-            html: format!("<p><b>{}</b> za rok, {} tento měsíc. <a href=\"/m/costs\">Podrobně</a></p>", czk(s.total), czk(month)),
-            permission: Some("costs:read"),
-        }]
-    }
 }
 
 #[cfg(test)]
@@ -535,10 +382,6 @@ mod tests {
         assert_eq!(d.own.len(), 2, "ručně zapsané výdaje roku");
         assert_eq!(d.categories.iter().find(|c| c.key == "plan").map(|c| c.total), Some(3000.0));
         assert_eq!(data(&ex, Some(1990), 2027).year, 2027, "neznámý rok = letošní");
-
-        let w = Costs.widgets(&rt);
         let _ = std::fs::remove_dir_all(dir);
-        // widget počítá s dnešním rokem: v testu jen ověří, že nespadne
-        assert!(w.len() <= 1);
     }
 }

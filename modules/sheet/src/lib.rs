@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -27,7 +27,7 @@ use runlab_core::{
     module::{Capability, Manifest, Module, NavEntry},
     runtime::Runtime,
     schema::{record_id, Table, CALENDAR_BLOCKS, DEFAULT_ATHLETE, EXPENSES, PLAN_ENTRIES, PROFILE, RACES},
-    web::{col_f64, col_str, esc},
+    web::{col_f64, col_str},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -382,30 +382,6 @@ async fn data_route(State(rt): State<Arc<Runtime>>) -> Json<Option<Report>> {
     Json(std::fs::read(report_path(&rt)).ok().and_then(|v| serde_json::from_slice::<Report>(&v).ok()))
 }
 
-async fn page(State(rt): State<Arc<Runtime>>) -> Html<String> {
-    let mut b = String::from("<h2>Tabulka trenérky</h2>");
-    match std::fs::read(report_path(&rt)).ok().and_then(|v| serde_json::from_slice::<Report>(&v).ok()) {
-        Some(r) => {
-            b += &format!(
-                "<p>Poslední import {}.</p><table><tr><th class=\"l\">Co</th><th>záznamů</th></tr>\
-                 <tr><td class=\"l\">dny plánu</td><td>{}</td></tr><tr><td class=\"l\">změněné položky profilu (tempa, PB, cíle)</td><td>{}</td></tr>\
-                 <tr><td class=\"l\">závody</td><td>{}</td></tr><tr><td class=\"l\">blokace</td><td>{}</td></tr>\
-                 <tr><td class=\"l\">měsíční platby</td><td>{}</td></tr><tr><td class=\"l\">smazáno (z tabulky zmizelo)</td><td>{}</td></tr>\
-                 <tr><td class=\"l\">nepřečtené řádky</td><td>{}</td></tr></table>",
-                esc(&r.at), r.plan, r.profile_changed, r.races, r.blocks, r.expenses, r.plan_removed + r.removed, r.skipped_rows
-            );
-            if !r.ignored_sheets.is_empty() {
-                b += &format!("<p class=\"mut\">Neimportované listy: {}</p>", esc(&r.ignored_sheets.join(", ")));
-            }
-        }
-        None => b += "<p>Zatím žádný import.</p>",
-    }
-    b += "<p class=\"mut\">Tabulku posílá n8n na <code>POST /m/sheet/import</code> s API tokenem s oprávněním \
-          <code>sheet:write</code> (stránka Tokeny). Plán uvidíš na stránkách <a href=\"/plan\">Plán</a> a \
-          <a href=\"/kalendar\">Kalendář</a>.</p>";
-    rt.page("Tabulka trenérky", b)
-}
-
 impl Module for Sheet {
     fn manifest(&self) -> &'static Manifest {
         &MANIFEST
@@ -414,7 +390,6 @@ impl Module for Sheet {
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
         Some(
             Router::new()
-                .route("/", get(page))
                 .route("/import", post(import_route))
                 .route("/data", get(data_route))
                 .layer(DefaultBodyLimit::max(MAX_BODY))
