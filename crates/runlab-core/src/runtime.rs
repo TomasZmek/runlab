@@ -200,7 +200,12 @@ impl Runtime {
     }
 
     pub fn nav(&self) -> Nav {
-        let mut nav: Nav = vec![("Přehled".into(), "/".into()), ("Aktivity".into(), "/activities".into())];
+        let mut nav: Nav = vec![
+            ("Přehled".into(), "/".into()),
+            ("Aktivity".into(), "/activities".into()),
+            ("Plán".into(), "/plan".into()),
+            ("Závody".into(), "/zavody".into()),
+        ];
         for m in self.enabled() {
             let mf = m.manifest();
             for e in mf.nav {
@@ -239,7 +244,8 @@ impl Runtime {
             .route("/sync", post(sync_all))
             .route("/joby", get(jobs_page))
             .route("/joby/{module}/{job}/spustit", post(run_job_now))
-            .with_state(self.clone());
+            .with_state(self.clone())
+            .merge(crate::manual::router(self.clone()));
         for m in &self.modules {
             if let Some(mr) = m.router(self.clone()) {
                 let id = m.manifest().id;

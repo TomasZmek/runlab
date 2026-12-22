@@ -68,6 +68,27 @@ impl Store {
         Ok(removed)
     }
 
+    /// Smaže řádky podle `id` (ruční mazání jednotlivých záznamů). Vrací počet smazaných.
+    pub fn delete_ids(&self, table: &Table, ids: &[String]) -> Result<usize> {
+        if table.column("id").is_none() {
+            bail!("tabulka {} nemá sloupec id", table.name);
+        }
+        let Some(df) = self.read(table)? else { return Ok(0) };
+        let before = df.height();
+        let keep: Vec<bool> = df
+            .column("id")?
+            .str()?
+            .into_iter()
+            .map(|v| !v.is_some_and(|v| ids.iter().any(|x| x == v)))
+            .collect();
+        let kept = df.filter(&BooleanChunked::from_slice("keep".into(), &keep))?;
+        let removed = before - kept.height();
+        if removed > 0 {
+            write_file(&self.path(table), kept)?;
+        }
+        Ok(removed)
+    }
+
     pub(crate) fn meta_path(&self) -> PathBuf {
         self.dir.join("_meta.json")
     }
