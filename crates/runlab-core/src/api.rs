@@ -43,7 +43,7 @@ struct Can {
 }
 
 /// Stránky, které už má nová aplikace (cesta staré verze → cesta v aplikaci).
-const PORTED: &[(&str, &str)] = &[("/", "/app/"), ("/activities", "/app/aktivity")];
+const PORTED: &[(&str, &str)] = &[("/", "/app/"), ("/activities", "/app/aktivity"), ("/m/readiness", "/app/m/readiness"), ("/m/progress", "/app/m/progress")];
 
 /// Menu podle zapnutých modulů a oprávnění, rozdělené do skupin Trénink, Analýza a Správa.
 pub fn nav(rt: &Runtime) -> Vec<NavItem> {
