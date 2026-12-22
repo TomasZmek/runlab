@@ -15,7 +15,7 @@ use argon2::{
 };
 use axum::{
     body::{to_bytes, Body},
-    extract::{ConnectInfo, Form, Path as UrlPath, Query, Request, State},
+    extract::{ConnectInfo, Form, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -101,7 +101,7 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     let p = |s: &str| Some(s.to_string());
     match path {
         "/" | "/activities" | "/api/volume" | "/api/v1/prehled" => p("activities:read"),
-        _ if path.starts_with("/api/v1/aktivity") => p("activities:read"),
+        _ if path.starts_with("/api/v1/aktivity") => p(if read { "activities:read" } else { "activities:write" }),
         _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") || path.starts_with("/api/v1/zavody") => p(if read { "plan:read" } else { "plan:write" }),
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
@@ -195,7 +195,7 @@ pub fn current() -> Option<CurrentUser> {
 }
 
 /// Smí aktuální uživatel `perm`? Bez přihlášení (testy, nástroje) vrací `true`: vynucuje to [`protect`],
-/// tohle slouží jen ke skrytí odkazů a widgetů.
+/// tohle slouží jen ke skrytí odkazů a tlačítek.
 pub fn may(perm: &str) -> bool {
     current().is_none_or(|u| u.allows(perm))
 }
@@ -855,13 +855,9 @@ fn forbidden(msg: &str) -> Response {
 
 const PUBLIC: &[&str] = &["/login", "/login/kod", "/prvni-spusteni", "/health"];
 
-/// Vykreslí stránku s menu aplikace (typicky `Runtime::page`).
-pub type PageFn = Arc<dyn Fn(&str, String) -> Html<String> + Send + Sync>;
-
-/// Stav přihlašovacích rout: úložiště účtů a vykreslení stránek s menu aplikace.
+/// Stav přihlašovacích rout: úložiště účtů.
 pub struct Ctx {
     auth: Arc<Auth>,
-    page: PageFn,
 }
 
 impl std::ops::Deref for Ctx {
@@ -871,28 +867,15 @@ impl std::ops::Deref for Ctx {
     }
 }
 
-impl Ctx {
-    fn page(&self, title: &str, body: String) -> Html<String> {
-        (self.page)(title, body)
-    }
-}
-
 /// Celá aplikace za přihlášením: přidá přihlašovací routy a vrstvu, která kontroluje relaci,
 /// oprávnění ([`required_permission`]) a CSRF token u všech zápisů.
-pub fn protect(auth: Arc<Auth>, page: PageFn, app: Router) -> Router {
-    let cx = Arc::new(Ctx { auth, page });
+pub fn protect(auth: Arc<Auth>, app: Router) -> Router {
+    let cx = Arc::new(Ctx { auth });
     let public = Router::new()
         .route("/login", get(login_page).post(login_submit))
         .route("/login/kod", post(login_code))
         .route("/prvni-spusteni", get(setup_page).post(setup_submit))
         .route("/odhlasit", post(logout))
-        .route("/ucet", get(account_page).post(account_submit))
-        .route("/ucet/2fa", post(account_2fa))
-        .route("/uzivatele", get(users_page).post(user_create))
-        .route("/uzivatele/{name}/{action}", post(user_action))
-        .route("/tokeny", get(tokens_page).post(token_create))
-        .route("/tokeny/{id}/zrusit", post(token_revoke))
-        .route("/audit", get(audit_page))
         .with_state(cx.clone())
         .merge(api::router(cx.clone()));
     public.merge(app).layer(middleware::from_fn_with_state(cx, guard))
@@ -955,7 +938,7 @@ async fn guard(State(auth): State<Arc<Ctx>>, req: Request, next: Next) -> Respon
     CURRENT.scope(user, next.run(req)).await
 }
 
-/// CSRF: formulář nese pole `csrf` (doplní ho [`web::page`]), jiné požadavky hlavičku `X-CSRF-Token`.
+/// CSRF: webová aplikace posílá hlavičku `X-CSRF-Token`, formulář pole `csrf`.
 /// Pole se z formuláře odebere, handlery ho nevidí.
 async fn check_csrf(req: Request, expected: &str) -> Result<Request, Response> {
     let bad = || forbidden("Formulář vypršel nebo nepochází z této aplikace (CSRF). Načti stránku znovu.");
@@ -991,7 +974,7 @@ async fn check_csrf(req: Request, expected: &str) -> Result<Request, Response> {
 
 /// Stránka bez menu (přihlášení, první spuštění, chyby).
 fn auth_page(title: &str, body: String) -> Html<String> {
-    web::page(&[], title, body)
+    web::page(title, body)
 }
 
 #[derive(Deserialize)]
@@ -1150,316 +1133,6 @@ async fn setup_submit(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<Strin
     }
 }
 
-async fn account_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
-    account_view(&auth, None)
-}
-
-fn account_view(cx: &Ctx, msg: Option<(&str, bool)>) -> Html<String> {
-    account_view_with(cx, msg, "")
-}
-
-/// Sekce druhého faktoru na stránce Účet.
-fn twofa_section(cx: &Ctx, name: &str) -> String {
-    let user = cx.users().unwrap_or_default().into_iter().find(|u| u.name == name);
-    let Some(user) = user else { return String::new() };
-    let mut b = String::from("<h3>Druhý faktor (TOTP)</h3>");
-    if user.has_totp() {
-        b += &format!(
-            "<p class=\"ok\">Zapnutý. Zbývá {} záložních kódů.</p>\
-             <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"off\">\
-             <p><label>Heslo pro vypnutí<br><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label></p>\
-             <p><button>Vypnout druhý faktor</button></p></form>",
-            user.backup_left()
-        );
-    } else if let Some(secret) = user.totp_pending.as_deref() {
-        let uri = crate::totp::otpauth_uri("runlab", name, secret);
-        b += &format!(
-            "<p>Naskenuj QR kód v aplikaci (Aegis, Google Authenticator, 1Password, Bitwarden…) a opiš kód, který ukáže.</p>\
-             <div style=\"max-width:220px\">{}</div><p class=\"mut\">Ruční zadání: <code>{}</code></p>\
-             <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"confirm\">\
-             <p><label>Kód z aplikace<br><input name=\"code\" autocomplete=\"one-time-code\" inputmode=\"numeric\" required></label></p>\
-             <p><button>Zapnout</button></p></form>\
-             <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"cancel\"><button>Zrušit</button></form>",
-            crate::totp::qr_svg(&uri),
-            esc(secret)
-        );
-    } else {
-        b += "<p class=\"mut\">Vypnutý. Po zapnutí bude přihlášení chtít i kód z aplikace v telefonu.</p>\
-              <form method=\"post\" action=\"/ucet/2fa\"><input type=\"hidden\" name=\"action\" value=\"start\"><button>Zapnout druhý faktor</button></form>";
-    }
-    b
-}
-
-fn account_view_with(cx: &Ctx, msg: Option<(&str, bool)>, extra: &str) -> Html<String> {
-    let u = current().map(|u| (u.name, u.role.label())).unwrap_or_default();
-    let msg = msg.map(|(m, ok)| format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(m))).unwrap_or_default();
-    let twofa = twofa_section(cx, &u.0);
-    cx.page(
-        "Účet",
-        format!(
-            "<h2>Účet</h2><p>Přihlášen jako <b>{}</b> ({})</p>{msg}<h3>Změna hesla</h3>\
-             <form method=\"post\" action=\"/ucet\">\
-             <p><label>Současné heslo<br><input name=\"old\" type=\"password\" autocomplete=\"current-password\" required></label></p>\
-             <p><label>Nové heslo (aspoň {MIN_PASSWORD} znaků)<br><input name=\"new\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
-             <p><label>Nové heslo znovu<br><input name=\"new2\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
-             <p><button>Změnit heslo</button></p></form>\
-             <p class=\"mut\">Po změně hesla se odhlásí všechna zařízení.</p>{twofa}",
-            esc(&u.0),
-            u.1
-        ) + extra,
-    )
-}
-
-async fn account_2fa(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
-    let Some(u) = current() else { return Redirect::to("/login").into_response() };
-    if u.token.is_some() {
-        return (StatusCode::FORBIDDEN, "účet jde měnit jen po přihlášení, ne API tokenem").into_response();
-    }
-    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
-    let res: Result<(String, String)> = match get("action") {
-        "start" => auth.totp_begin(&u.name).map(|_| (String::new(), String::new())),
-        "cancel" => auth.update_pending_cancel(&u.name).map(|_| ("Zapnutí zrušeno.".into(), String::new())),
-        "confirm" => auth.totp_confirm(&u.name, get("code")).map(|codes| {
-            audit("2fa-zapnuto", "");
-            let list: String = codes.iter().map(|c| format!("<li><code>{c}</code></li>")).collect();
-            (
-                "Druhý faktor je zapnutý.".into(),
-                format!(
-                    "<h3>Záložní kódy</h3><p>Ulož si je (každý platí jednou, když nemáš telefon). Ukazují se jen teď.</p><ul>{list}</ul>"
-                ),
-            )
-        }),
-        "off" => auth.totp_disable(&u.name, Some(get("password"))).map(|_| {
-            audit("2fa-vypnuto", "vlastní");
-            ("Druhý faktor je vypnutý.".into(), String::new())
-        }),
-        _ => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    match res {
-        Ok((m, extra)) if m.is_empty() => account_view_with(&auth, None, &extra).into_response(),
-        Ok((m, extra)) => account_view_with(&auth, Some((&m, true)), &extra).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, account_view(&auth, Some((&format!("{e:#}"), false)))).into_response(),
-    }
-}
-
-async fn account_submit(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
-    let Some(u) = current() else { return Redirect::to("/login").into_response() };
-    if u.token.is_some() {
-        return (StatusCode::FORBIDDEN, "účet jde měnit jen po přihlášení, ne API tokenem").into_response();
-    }
-    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
-    let res = if get("new") != get("new2") {
-        Err(anyhow!("nová hesla se neshodují"))
-    } else {
-        auth.change_own_password(&u.name, get("old"), get("new"))
-    };
-    match res {
-        Ok(()) => {
-            audit("heslo-zmeneno", "vlastní");
-            Redirect::to("/login").into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, account_view(&auth, Some((&format!("{e:#}"), false)))).into_response(),
-    }
-}
-
-fn role_select(name: &str, selected: Role) -> String {
-    let opts: String = Role::ALL
-        .iter()
-        .map(|r| {
-            format!("<option value=\"{}\"{}>{}</option>", r.as_str(), if *r == selected { " selected" } else { "" }, r.label())
-        })
-        .collect();
-    format!("<select name=\"{name}\">{opts}</select>")
-}
-
-fn users_view(auth: &Ctx, msg: Option<(String, bool)>) -> Html<String> {
-    let mut b = String::from("<h2>Uživatelé</h2>");
-    if let Some((m, ok)) = msg {
-        b += &format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(&m));
-    }
-    b += "<table><tr><th class=\"l\">Jméno</th><th class=\"l\">Role</th><th class=\"l\">Stav</th><th class=\"l\">2FA</th><th></th></tr>";
-    for u in auth.users().unwrap_or_default() {
-        let n = esc(&u.name);
-        let state = if !u.active {
-            "zablokovaný"
-        } else if u.locked() {
-            "dočasně zamčený"
-        } else {
-            "aktivní"
-        };
-        let toggle = if u.active { ("zablokovat", "Zablokovat") } else { ("odblokovat", "Odblokovat") };
-        b += &format!(
-            "<tr><td class=\"l\">{n}</td><td class=\"l\"><form method=\"post\" action=\"/uzivatele/{n}/role\" style=\"display:inline\">{} <button>Uložit</button></form></td>\
-             <td class=\"l\">{state}</td><td class=\"l\">{}</td><td>\
-             <form method=\"post\" action=\"/uzivatele/{n}/{}\" style=\"display:inline\"><button>{}</button></form> \
-             <form method=\"post\" action=\"/uzivatele/{n}/heslo\" style=\"display:inline\"><button>Nové heslo</button></form>{}</td></tr>",
-            role_select("role", u.role),
-            if u.has_totp() { "zapnutý" } else { "–" },
-            toggle.0,
-            toggle.1,
-            if u.has_totp() {
-                format!(" <form method=\"post\" action=\"/uzivatele/{n}/2fa-vypnout\" style=\"display:inline\"><button>Vypnout 2FA</button></form>")
-            } else {
-                String::new()
-            }
-        );
-    }
-    b += "</table><h3>Nový uživatel</h3><form method=\"post\" action=\"/uzivatele\">\
-          <p><label>Jméno<br><input name=\"name\" autocomplete=\"off\" required></label></p>\
-          <p><label>Role<br>";
-    b += &role_select("role", Role::Viewer);
-    b += &format!(
-        "</label></p><p><label>Heslo (aspoň {MIN_PASSWORD} znaků)<br><input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
-         <p><button>Vytvořit</button></p></form>\
-         <p class=\"mut\">Role: správce = vše; sportovec = vlastní data a synchronizace; trenér = čtení a zápis do plánu; jen čtení = prohlížení.</p>"
-    );
-    auth.page("Uživatelé", b)
-}
-
-async fn users_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
-    users_view(&auth, None)
-}
-
-async fn user_create(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
-    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
-    let res = Role::parse(get("role"))
-        .ok_or_else(|| anyhow!("neznámá role"))
-        .and_then(|r| auth.create_user(get("name").trim(), get("password"), r));
-    match res {
-        Ok(()) => {
-            audit("uzivatel-vytvoren", &format!("{} ({})", get("name").trim(), get("role")));
-            users_view(&auth, Some((format!("Uživatel {} vytvořen.", get("name").trim()), true))).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, users_view(&auth, Some((format!("{e:#}"), false)))).into_response(),
-    }
-}
-
-async fn user_action(
-    State(auth): State<Arc<Ctx>>,
-    UrlPath((name, action)): UrlPath<(String, String)>,
-    Form(f): Form<BTreeMap<String, String>>,
-) -> Response {
-    let res: Result<String> = match action.as_str() {
-        "role" => Role::parse(f.get("role").map(String::as_str).unwrap_or(""))
-            .ok_or_else(|| anyhow!("neznámá role"))
-            .and_then(|r| auth.update_user(&name, Some(r), None))
-            .map(|_| format!("Role uživatele {name} uložena.")),
-        "zablokovat" => auth.update_user(&name, None, Some(false)).map(|_| format!("Uživatel {name} zablokován a odhlášen.")),
-        "odblokovat" => auth.update_user(&name, None, Some(true)).map(|_| format!("Uživatel {name} odblokován.")),
-        "2fa-vypnout" => auth.totp_disable(&name, None).map(|_| format!("Druhý faktor uživatele {name} vypnut.")),
-        "heslo" => auth
-            .reset_password(&name)
-            .map(|pw| format!("Nové heslo pro {name}: {pw} (ukazuje se jen teď, předej ho a nech změnit na stránce Účet).")),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    match res {
-        Ok(m) => {
-            let detail = match action.as_str() {
-                "role" => format!("{name} → {}", f.get("role").map(String::as_str).unwrap_or("")),
-                _ => name.clone(),
-            };
-            audit(&format!("uzivatel-{action}"), &detail);
-            users_view(&auth, Some((m, true))).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, users_view(&auth, Some((format!("{e:#}"), false)))).into_response(),
-    }
-}
-
-fn fmt_ts(ts: i64) -> String {
-    use chrono::TimeZone;
-    if ts <= 0 {
-        return "–".into();
-    }
-    chrono::Local.timestamp_opt(ts, 0).single().map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
-}
-
-fn tokens_view(cx: &Ctx, msg: Option<(String, bool)>, created: Option<&str>) -> Html<String> {
-    let mut b = String::from("<h2>API tokeny</h2><p class=\"mut\">Pro stroje (n8n, skripty): hlavička <code>Authorization: Bearer &lt;token&gt;</code>. \
-         Token nesmí víc než role uživatele, který ho vytvořil, a jen v rozsahu svých oprávnění.</p>");
-    if let Some((m, ok)) = msg {
-        b += &format!("<p class=\"{}\">{}</p>", if ok { "ok" } else { "err" }, esc(&m));
-    }
-    if let Some(v) = created {
-        b += &format!(
-            "<p><b>Hodnota tokenu (ukazuje se jen teď, ulož ji třeba do credentialu v n8n):</b><br><code>{}</code></p>",
-            esc(v)
-        );
-    }
-    let tokens = cx.tokens().unwrap_or_default();
-    if tokens.is_empty() {
-        b += "<p class=\"mut\">Žádné tokeny.</p>";
-    } else {
-        b += "<table><tr><th class=\"l\">Název</th><th class=\"l\">Vlastník</th><th class=\"l\">Oprávnění</th><th>Vytvořen</th><th>Platí do</th><th>Naposledy</th><th></th></tr>";
-        for t in tokens {
-            b += &format!(
-                "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{}</td><td>{}</td><td>{}</td>\
-                 <td><form method=\"post\" action=\"/tokeny/{}/zrusit\"><button>Zrušit</button></form></td></tr>",
-                esc(&t.name),
-                esc(&t.owner),
-                esc(&t.scope.join(", ")),
-                fmt_ts(t.created),
-                t.expires.map(fmt_ts).unwrap_or_else(|| "bez omezení".into()),
-                fmt_ts(t.last_used),
-                esc(&t.id)
-            );
-        }
-        b += "</table>";
-    }
-    b += "<h3>Nový token</h3><form method=\"post\" action=\"/tokeny\">\
-          <p><label>Název<br><input name=\"name\" placeholder=\"n8n plán do hodinek\" required></label></p>\
-          <p><label>Oprávnění (oddělená čárkou)<br><input name=\"scope\" value=\"activities:read\" size=\"50\" required></label><br>\
-          <span class=\"mut\">např. activities:read, health:read, plan:read, plan:write, jobs:run, sheet:write; oblast:* = vše v oblasti</span></p>\
-          <p><label>Platnost (dní, 0 = bez omezení)<br><input name=\"days\" type=\"number\" min=\"0\" value=\"365\"></label></p>\
-          <p><button>Vytvořit</button></p></form>";
-    cx.page("API tokeny", b)
-}
-
-async fn tokens_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
-    tokens_view(&auth, None, None)
-}
-
-async fn token_create(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
-    let Some(u) = current() else { return Redirect::to("/login").into_response() };
-    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
-    let scope: Vec<String> = get("scope").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    let days = get("days").trim().parse::<u32>().ok();
-    match auth.create_token(&u.name, get("name"), scope.clone(), days) {
-        Ok((_, value)) => {
-            audit("token-vytvoren", &format!("{} [{}]", get("name").trim(), scope.join(", ")));
-            tokens_view(&auth, Some(("Token vytvořen.".into(), true)), Some(&value)).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, tokens_view(&auth, Some((format!("{e:#}"), false)), None)).into_response(),
-    }
-}
-
-async fn token_revoke(State(auth): State<Arc<Ctx>>, UrlPath(id): UrlPath<String>) -> Response {
-    match auth.revoke_token(&id) {
-        Ok(name) => {
-            audit("token-zrusen", &name);
-            tokens_view(&auth, Some((format!("Token {name} zrušen."), true)), None).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, tokens_view(&auth, Some((format!("{e:#}"), false)), None)).into_response(),
-    }
-}
-
-async fn audit_page(State(auth): State<Arc<Ctx>>) -> Html<String> {
-    let mut b = String::from(
-        "<h2>Audit</h2><p class=\"mut\">Posledních 300 událostí: přihlášení, změny účtů, tokenů a modulů, ruční spuštění.</p>\
-         <table><tr><th class=\"l\">Kdy</th><th class=\"l\">Kdo</th><th class=\"l\">Odkud</th><th class=\"l\">Akce</th><th class=\"l\">Detail</th></tr>",
-    );
-    for e in auth.audit_log().recent(300) {
-        b += &format!(
-            "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td></tr>",
-            fmt_ts(e.ts),
-            esc(&e.user),
-            esc(&e.ip),
-            esc(&e.action),
-            esc(&e.detail)
-        );
-    }
-    auth.page("Audit", b + "</table>")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1510,6 +1183,8 @@ mod tests {
         assert_eq!(g("/api/v1/kalendar").as_deref(), Some("plan:read"));
         assert_eq!(po("/api/v1/plan").as_deref(), Some("plan:write"));
         assert_eq!(g("/api/v1/zavody").as_deref(), Some("plan:read"));
+        assert_eq!(po("/api/v1/aktivity").as_deref(), Some("activities:write"));
+        assert_eq!(g("/api/v1/aktivity/x").as_deref(), Some("activities:read"));
         assert_eq!(g("/api/v1/moduly").as_deref(), Some("modules:read"));
         assert_eq!(g("/api/v1/ucet").as_deref(), None);
         assert_eq!(po("/api/v1/ucet/heslo").as_deref(), None);
@@ -1708,14 +1383,6 @@ mod tests {
         assert_eq!(call("GET", "/api/v1/ucet", "").await.0, StatusCode::FORBIDDEN);
         assert_eq!(call("POST", "/api/v1/ucet/heslo", r#"{"old":"dlouhe-heslo-1","new":"jine-heslo-123","new2":"jine-heslo-123"}"#).await.0, StatusCode::FORBIDDEN);
         assert_eq!(call("POST", "/api/v1/ucet/2fa", r#"{"action":"start"}"#).await.0, StatusCode::FORBIDDEN);
-        let legacy = axum::http::Request::builder()
-            .method("POST")
-            .uri("/ucet/2fa")
-            .header(header::AUTHORIZATION, format!("Bearer {all}"))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from("action=start"))
-            .unwrap();
-        assert_eq!(app.clone().oneshot(legacy).await.unwrap().status(), StatusCode::FORBIDDEN, "ani stará stránka");
         assert!(a.users().unwrap()[0].totp_pending.is_none());
 
         // správa: seznamy bez hesel a hodnot tokenů
@@ -1781,17 +1448,13 @@ mod tests {
         assert_eq!(a.login("nikdo", "x", "8.8.8.8"), Err(LoginError::Invalid));
     }
 
-    fn plain() -> PageFn {
-        Arc::new(|t: &str, b: String| web::page(&[], t, b))
-    }
-
     fn app(a: &Arc<Auth>) -> Router {
         let inner = Router::new()
             .route("/", get(|| async { Html(format!("prehled {}", current().map(|u| u.name).unwrap_or_default())) }))
             .route("/moduly/x/zapnout", post(|Form(f): Form<BTreeMap<String, String>>| async move { format!("ok {}", f.len()) }))
             .route("/activities", get(|| async { "aktivity" }))
             .route("/sync", post(|| async { "sync" }));
-        protect(a.clone(), plain(), inner)
+        protect(a.clone(), inner)
     }
 
     async fn send(app: &Router, method: &str, uri: &str, cookie: Option<&str>, form: Option<&str>) -> Response {
@@ -1853,8 +1516,8 @@ mod tests {
         let c2 = a.session(&t2).unwrap().csrf;
         let r = send(&app, "POST", "/moduly/x/zapnout", Some(&t2), Some(&format!("csrf={c2}"))).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(send(&app, "GET", "/uzivatele", Some(&t2), None).await.status(), StatusCode::FORBIDDEN);
-        assert_eq!(send(&app, "GET", "/uzivatele", Some(&token), None).await.status(), StatusCode::OK);
+        assert_eq!(send(&app, "GET", "/api/v1/uzivatele", Some(&t2), None).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(send(&app, "GET", "/api/v1/uzivatele", Some(&token), None).await.status(), StatusCode::OK);
 
         // odhlášení zruší relaci; přesměrování jen v rámci aplikace
         let r = send(&app, "POST", "/odhlasit", Some(&token), Some(&format!("csrf={csrf}"))).await;
@@ -1862,22 +1525,5 @@ mod tests {
         assert!(a.session(&token).is_none());
         assert_eq!(safe_next(Some("//zly.example")), "/");
         assert_eq!(safe_next(Some("/joby")), "/joby");
-    }
-
-    #[tokio::test]
-    async fn formulare_dostanou_csrf_token() {
-        let dir = TempDir::new("auth-csrf");
-        let a = Auth::open(&dir.0.join("auth")).unwrap();
-        a.create_user("admin", "dlouhe-heslo-1", Role::Admin).unwrap();
-        let t = a.login("admin", "dlouhe-heslo-1", "1.1.1.1").unwrap();
-        let csrf = a.session(&t).unwrap().csrf;
-        let app = protect(
-            a.clone(),
-            plain(),
-            Router::new().route("/", get(|| async { web::page(&[], "x", "<form method=\"post\" action=\"/a\"><button>b</button></form>".into()) })),
-        );
-        let html = text(send(&app, "GET", "/", Some(&t), None).await).await;
-        assert!(html.contains(&format!("name=\"csrf\" value=\"{csrf}\"")));
-        assert!(html.contains("Odhlásit"));
     }
 }

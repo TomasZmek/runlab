@@ -63,7 +63,10 @@
       </p>
     {/if}
   </div>
-  <input class="search" type="search" placeholder="Hledat podle názvu" aria-label="Hledat podle názvu" bind:value={q} oninput={search} />
+  <div class="tools">
+    <input class="search" type="search" placeholder="Hledat podle názvu" aria-label="Hledat podle názvu" bind:value={q} oninput={search} />
+    {#if data?.can_write}<a class="btn" href="/app/aktivity/nova" onclick={link}>+ Zapsat aktivitu</a>{/if}
+  </div>
 </header>
 
 <div class="chips" role="group" aria-label="Typ aktivity">
@@ -112,6 +115,11 @@
 {/if}
 
 <style>
+  .tools {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
   .head {
     display: flex;
     justify-content: space-between;

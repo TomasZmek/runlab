@@ -42,7 +42,7 @@ struct Can {
     tokens: bool,
 }
 
-/// Stránky, které už má nová aplikace (cesta staré verze → cesta v aplikaci).
+/// Cesty menu (jádro a moduly) → stránky webové aplikace; stejné staré adresy přesměrují.
 const PORTED: &[(&str, &str)] = &[
     ("/", "/app/"),
     ("/activities", "/app/aktivity"),
@@ -138,6 +138,33 @@ pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
     api.merge(app)
 }
 
+/// Adresa stránky ve webové aplikaci pro starou adresu (záložky, odkazy z dřívějších verzí).
+pub fn app_path(path: &str) -> Option<String> {
+    if let Some((_, new)) = PORTED.iter().find(|(old, _)| *old == path) {
+        return Some(new.to_string());
+    }
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').skip(1).collect();
+    match parts.as_slice() {
+        ["aktivity", id] => Some(format!("/app/aktivity/{id}")),
+        ["plan"] | ["plan", _] => Some("/app/kalendar".into()),
+        _ => None,
+    }
+}
+
+/// Přesměruje GET na staré HTML stránky (odstraněné v #81) do webové aplikace, i s parametry.
+pub async fn legacy_redirect(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD {
+        if let Some(new) = app_path(req.uri().path()) {
+            let to = match req.uri().query() {
+                Some(q) => format!("{new}?{q}"),
+                None => new,
+            };
+            return axum::response::Redirect::permanent(&to).into_response();
+        }
+    }
+    next.run(req).await
+}
+
 async fn index(State(dir): State<Arc<PathBuf>>) -> Response {
     file(&dir, "index.html").await
 }
@@ -199,6 +226,20 @@ async fn file(dir: &Path, rel: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stare_adresy_do_aplikace() {
+        use super::app_path;
+        assert_eq!(app_path("/").as_deref(), Some("/app/"));
+        assert_eq!(app_path("/activities").as_deref(), Some("/app/aktivity"));
+        assert_eq!(app_path("/aktivity/garmin%3A1").as_deref(), Some("/app/aktivity/garmin%3A1"));
+        assert_eq!(app_path("/aktivity/nova").as_deref(), Some("/app/aktivity/nova"));
+        assert_eq!(app_path("/plan/x").as_deref(), Some("/app/kalendar"));
+        assert_eq!(app_path("/m/sheet").as_deref(), Some("/app/m/sheet"));
+        for keep in ["/m/sheet/data", "/m/sheet/import", "/api/v1/aktivity/x", "/app/aktivity", "/sync", "/login"] {
+            assert_eq!(app_path(keep), None, "{keep}");
+        }
+    }
+
     use super::*;
 
     #[test]

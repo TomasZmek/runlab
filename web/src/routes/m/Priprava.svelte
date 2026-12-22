@@ -40,7 +40,7 @@
   {#if !d.upcoming.length}
     <div class="card empty">
       <p>Žádný nadcházející závod.</p>
-      <p class="muted">Závody přicházejí z tabulky trenérky (list Poznámky) nebo je zapíšeš na stránce <a href="/zavody">Závody</a>.</p>
+      <p class="muted">Závody přicházejí z tabulky trenérky (list Poznámky) nebo je zapíšeš na stránce <a href="/app/zavody" onclick={link}>Závody</a>.</p>
     </div>
   {/if}
 

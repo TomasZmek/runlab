@@ -16,7 +16,7 @@ hodinky ⇄ Garmin Connect ⇄ garmin-connect (Python most) ⇄ core (Rust) ⇄ 
 | `services/garmin-bridge/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
 | `crates/runlab-core/` | Rust 2021, axum 0.8, Polars 0.50 | jádro: úložiště, web shell (nezná žádný modul) |
 | `crates/runlab-app/` | Rust 2021, tokio | spustitelná aplikace: jádro + moduly, stránky |
-| `web/` | TypeScript, Svelte 5, Vite | nová webová aplikace pod `/app` nad JSON API jádra (#75); postupně nahrazuje HTML stránky skládané serverem |
+| `web/` | TypeScript, Svelte 5, Vite | webová aplikace pod `/app` nad JSON API jádra (#75); jediné uživatelské rozhraní (staré HTML stránky odstraněny v #81) |
 | `modules/garmin-bridge/` | Rust, reqwest (rustls) | modul: aktivity a zdraví z Garmin mostu |
 
 Most nemá žádnou logiku ani úložiště, jen hlídá vstupy a nepouští ven chyby Garminu (mohou obsahovat
@@ -62,23 +62,23 @@ Analytika (týdenní a měsíční objem) jsou lazy dotazy v Polars (`group_by`,
 
 ## Moduly
 
-Modul implementuje trait `runlab_core::module::Module` (manifest, kontrola konfigurace, routy, widgety,
-joby, reakce na události)
+Modul implementuje trait `runlab_core::module::Module` (manifest, kontrola konfigurace, routy s JSON daty
+pro webovou aplikaci, karty na přehled, data k detailu aktivity, joby, reakce na události)
 a zaregistruje se ve funkci `modules()` v `crates/runlab-app/src/main.rs`. Zapíná a vypíná se za běhu
-na stránce `/moduly`; stav a netajná nastavení se ukládají do `data/settings.json`. Tajné hodnoty
-(klíče) se čtou jen z env, web u nich ukáže jen „nastaveno / chybí“. Vypnutý modul nemá menu, widgety
+na stránce Moduly; stav a netajná nastavení se ukládají do `data/settings.json`. Tajné hodnoty
+(klíče) se čtou jen z env, web u nich ukáže jen „nastaveno / chybí“. Vypnutý modul nemá menu, karty
 ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 
 | Modul | Co dělá |
 |---|---|
 | `garmin-bridge` | joby „aktivity“ (včetně VO2max), „zdravi“, „detaily“ (kola a časové řady) a „predikce“ (závodní časy do profilu, při změně) přes Garmin most; ve výchozím stavu zapnutý |
 | `sheet` | import tabulky trenérky (#19): plán po dnech, tempa a PB z dotazníku, závody a blokace z Poznámek, měsíční platby. Data posílá n8n na `POST /m/sheet/import` (token `sheet:write`), přijímá i surovou odpověď Google Sheets API `values:batchGet`. Co z tabulky zmizí, zmizí i z runlabu; úpravy plánu v runlabu (vazba na aktivitu, stav, RPE) zůstávají. Sloupce A:B dotazníku (osobní a zdravotní údaje) se nečtou. Ukázka: `dev/sheet_sample.json` |
-| `progress` | vývoj výkonnosti (#24): stránka Výkonnost a widget. Predikce časů z Garminu (5 km až maraton, s historií a změnou za 3 měsíce) vedle osobních rekordů a temp z dotazníku trenérky, VO2max z běhů, tempo běhů v aerobním pásmu tepu (70–80 % maxima) po měsících, měsíční objem, počet běhů od 15 km a nejdelší běh. Jen čte, oprávnění `progress:read`. |
-| `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a widget na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
-| `readiness` | zátěž a regenerace (#25): stránka Regenerace a widget. Poměr akutní (7 dní) a chronické (28 dní) zátěže z TRIMP (průměrný tep, klidový tep z denního zdraví, maximální z profilu nebo naměřený), HRV, klidový tep a spánek za 7 dní proti 28dennímu základu, grafy za 42 dní (zátěž, poměr, HRV, klidový tep, body battery), plán na dnešek a zítřek a krátké doporučení. Jen čte, oprávnění `readiness:read`. |
-| `race-prep` | příprava na závody (#23): stránka Příprava a widget s nejbližším závodem. U nadcházejících závodů odpočet, cílové tempo z cílového času, tempo z dotazníku trenérky, km po týdnech a nejdelší běh za posledních 8 týdnů (v % vzdálenosti závodu), zbývající tréninky z plánu; u proběhlých výsledek (běh ze dne závodu) proti cíli. Jen čte (`races`, aktivity, plán, profil), oprávnění `race-prep:read`. |
+| `progress` | vývoj výkonnosti (#24): stránka Výkonnost a karta na přehledu. Predikce časů z Garminu (5 km až maraton, s historií a změnou za 3 měsíce) vedle osobních rekordů a temp z dotazníku trenérky, VO2max z běhů, tempo běhů v aerobním pásmu tepu (70–80 % maxima) po měsících, měsíční objem, počet běhů od 15 km a nejdelší běh. Jen čte, oprávnění `progress:read`. |
+| `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a karta na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
+| `readiness` | zátěž a regenerace (#25): stránka Regenerace a karta na přehledu. Poměr akutní (7 dní) a chronické (28 dní) zátěže z TRIMP (průměrný tep, klidový tep z denního zdraví, maximální z profilu nebo naměřený), HRV, klidový tep a spánek za 7 dní proti 28dennímu základu, grafy za 42 dní (zátěž, poměr, HRV, klidový tep, body battery), plán na dnešek a zítřek a krátké doporučení. Jen čte, oprávnění `readiness:read`. |
+| `race-prep` | příprava na závody (#23): stránka Příprava (nejbližší závod je i na přehledu). U nadcházejících závodů odpočet, cílové tempo z cílového času, tempo z dotazníku trenérky, km po týdnech a nejdelší běh za posledních 8 týdnů (v % vzdálenosti závodu), zbývající tréninky z plánu; u proběhlých výsledek (běh ze dne závodu) proti cíli. Jen čte (`races`, aktivity, plán, profil), oprávnění `race-prep:read`. |
 | `activity-map` | mapa trasy v detailu aktivity (Leaflet přibalený v modulu). Podklady OpenStreetMap stahuje runlab přes `/m/activity-map/dlazdice/…` a drží je 30 dní v `data/cache/activity-map/`, prohlížeč s OSM nemluví. Funguje kdekoli na světě, stáhnou se jen dlaždice míst, kde jsi běžel. Ve výchozím stavu zapnutý; vypnout jde na stránce Moduly (pak runlab nic na OSM neposílá). Mapy.com (#58) a Google (#59) připravujeme |
-| `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a widget na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
+| `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a karta na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
 
 Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, `mod-activity-map`, `mod-sheet`, výchozí).
 `cargo build -p runlab-app --no-default-features` sestaví samotné jádro. Modul závisí jen na
@@ -87,7 +87,7 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 ## Synchronizace (joby)
 
 - Moduly deklarují joby, jádro je spouští v jejich intervalu jen u zapnutého modulu, nikdy dvakrát
-  souběžně. Každý běh se zapíše do tabulky `job_runs` (stránka `/joby`).
+  souběžně. Každý běh se zapíše do tabulky `job_runs` (stránka Joby).
 - Tlačítko Synchronizovat (`POST /sync`) spustí hned všechny joby zapnutých modulů.
 - `garmin-bridge`: po startu a pak každých 30 minut. První běh stáhne aktivity od `SYNC_FROM`
   (po 60denních oknech) a 30 dní zdravotních dat, další běhy posledních 14 dní aktivit a 3 dny zdraví.
@@ -96,31 +96,20 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 
 | Cesta | Popis |
 |---|---|
-| `GET /` | přehled: týdenní objem (SVG sloupce), měsíce, zdraví a regenerace, poslední aktivity |
-| `GET /activities` | posledních 300 aktivit |
+| `GET /app/…` | webová aplikace (sestavený `web/`); neznámá cesta bez přípony vrací `index.html` |
+| `GET /`, `/activities`, `/aktivity/…`, `/kalendar`, `/plan…`, `/zavody`, `/moduly`, `/joby`, `/ucet`, `/uzivatele`, `/tokeny`, `/audit`, `/m/<modul>` | staré adresy stránek: trvale přesměrují (308) na odpovídající stránku pod `/app` |
 | `GET /api/volume?period=week\|month` | JSON: období, km, hodiny, počet běhů |
-| `GET /aktivity/{id}` | detail aktivity: souhrn, kola, čas v tepových zónách, grafy tempa (průměr 30 s), tepu a výšky |
-| `GET/POST /aktivity/nova` | ruční zápis aktivity (`source = manual`), seznam ručních s mazáním |
-| `GET/POST /plan`, `/plan/{id}` | plán: nadcházející a posledních 8 týdnů, přidání, stav / RPE / pocity / vazba na aktivitu |
-| `GET/POST /zavody` | závody: datum, vzdálenost, cílový čas, odpočet dní |
-| `GET /kalendar?mesic=RRRR-MM`, `POST /kalendar/blokace` | kalendář plán vs. skutečnost po týdnech, automatické párování aktivit s plánem, blokace (dovolená, služebka, nemoc) |
 | `POST /api/ingest/{tabulka}` | zápis řádků do kanonické tabulky z n8n či skriptu (token `ingest:<tabulka>`, viz níže) |
-| `POST /sync` | spustí hned všechny joby zapnutých modulů |
-| `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
-| `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
-| `/m/<modul>/…` | stránky modulů (u vypnutého modulu 404) |
-| `GET/POST /login`, `POST /odhlasit` | přihlášení a odhlášení |
+| `POST /sync` | spustí hned všechny joby zapnutých modulů; JSON `{results}`, při chybě jobu 502 s `error` |
+| `POST /m/sheet/import` | import tabulky trenérky z n8n (token `sheet:write`) |
+| `/m/<modul>/…` | routy modulů (u vypnutého modulu 404) |
+| `GET/POST /login`, `POST /login/kod`, `POST /odhlasit` | přihlášení (i druhý faktor) a odhlášení |
 | `GET/POST /prvni-spusteni` | vytvoření prvního správce (jen dokud žádný uživatel neexistuje) |
-| `GET/POST /ucet` | změna vlastního hesla |
-| `GET/POST /uzivatele` | správa uživatelů a rolí (jen správce) |
-| `GET/POST /tokeny` | API tokeny (jen správce) |
-| `GET /audit` | audit (jen správce) |
-| `POST /login/kod`, `POST /ucet/2fa` | druhý faktor (TOTP) |
 | `GET /health` | `ok` (veřejné, pro healthcheck) |
-| `GET /app/…` | nová webová aplikace (sestavený `web/`); neznámá cesta bez přípony vrací `index.html` |
 | `GET /api/v1/me` | JSON: přihlášený uživatel, role, CSRF token pro zápisy, co smí (synchronizace, uživatelé, tokeny) |
 | `GET /api/v1/prehled` | JSON přehledu (oprávnění `activities:read`): týden plán proti skutečnosti s napárovanými aktivitami, čas v pohybu proti minulému týdnu, km po týdnech za rok (i týdny bez běhu), HRV / klidový tep / spánek (poslední hodnota, průměr 7 a 28 dní), nejbližší závod, poslední aktivity a karty modulů |
 | `GET /api/v1/aktivity` | JSON seznamu aktivit (oprávnění `activities:read`), od nejnovější po 30: filtr `typ` (`beh`, `kolo`, `plavani`, `chuze`, `posilovani`, `jine`), `q` (název), `od` / `do` (datum), `strana`; součty za celý filtr |
+| `POST /api/v1/aktivity`, `DELETE /api/v1/aktivity/{id}` | ruční zápis aktivity (`source = manual`) a smazání ručně zapsané (`activities:write`, JSON) |
 | `GET /api/v1/aktivity/{id}` | JSON detailu aktivity: souhrn, položka plánu, kola, tepové zóny, časové řady zúžené na nejvýš 1200 bodů (tempo vyhlazené přes 30 s) a data modulů (`modules`, např. dlaždice mapy) |
 | `GET /api/v1/kalendar?mesic=YYYY-MM` | JSON kalendáře (oprávnění `plan:read`): měsíc po týdnech, v každém dni položky plánu se stavem (splněno, bez aktivity, vynecháno, volno), aktivity, závody a blokace; souhrn km a splněných tréninků za týden i měsíc |
 | `POST /api/v1/plan`, `POST` / `DELETE /api/v1/plan/{id}` | zápis, úprava (jen poslaná pole; u importovaných položek jen stav, RPE, pocity a vazba na aktivitu) a smazání ruční položky plánu (`plan:write`, JSON) |
@@ -128,12 +117,15 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /api/v1/zavody`, `POST /api/v1/zavody`, `DELETE /api/v1/zavody/{id}` | závody rozdělené na nadcházející a proběhlé, zápis a smazání ručního závodu (`plan:read` / `plan:write`, JSON) |
 | `GET /api/v1/moduly`, `POST /api/v1/moduly/{id}/zapnout` · `/vypnout` · `/nastaveni`, `POST /api/v1/moduly/duvera` | stav modulů, zapnutí a vypnutí, netajná nastavení a pořadí důvěry zdrojů (`modules:read` / `modules:manage`, JSON; tajné hodnoty API nevrací) |
 | `GET /api/v1/joby`, `POST /api/v1/joby/{modul}/{job}` | joby zapnutých modulů a posledních 50 běhů; spuštění jobu na pozadí, 202 (`jobs:read` / `jobs:run`) |
+| `GET /api/v1/ucet`, `POST /api/v1/ucet/heslo`, `POST /api/v1/ucet/2fa` | vlastní účet: změna hesla, druhý faktor (TOTP, záložní kódy jen jednou); jen po přihlášení, ne API tokenem |
+| `GET/POST /api/v1/uzivatele`, `POST /api/v1/uzivatele/{jméno}/{akce}` | správa uživatelů: role, blokace, nové heslo (jen v odpovědi), vypnutí 2FA (`users:manage`) |
+| `GET/POST /api/v1/tokeny`, `DELETE /api/v1/tokeny/{id}` | API tokeny; hodnota nového tokenu jen v odpovědi na vytvoření (`tokens:manage`) |
+| `GET /api/v1/audit` | posledních 300 událostí auditu (`users:manage`) |
 | `GET /m/<modul>/data` | data stránky modulu pro webovou aplikaci (`readiness`, `progress`, `race-prep`, `costs`, `sheet`; oprávnění `<modul>:read`) |
 | `POST /m/costs/data`, `DELETE /m/costs/data/{id}` | zápis a smazání ručního výdaje (`costs:write`, JSON) |
-| `GET /api/v1/nav` | JSON: menu podle zapnutých modulů a oprávnění, skupiny `trenink` / `analyza` / `sprava`; `legacy` = stránka je zatím jen v klasické verzi |
+| `GET /api/v1/nav` | JSON: menu podle zapnutých modulů a oprávnění, skupiny `trenink` / `analyza` / `sprava`; `legacy` = položka modulu bez stránky ve webové aplikaci |
 
-Klasické stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují. Nová aplikace (`/app`)
-je za stejným přihlášením: relace z cookie, zápisy z ní nesou hlavičku `X-CSRF-Token`.
+Webová aplikace (`/app`) je za přihlášením: relace z cookie, zápisy z ní nesou hlavičku `X-CSRF-Token`.
 
 ### Webová aplikace (`web/`)
 

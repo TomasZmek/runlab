@@ -52,6 +52,8 @@ export type ActivityList = {
   pages: number;
   totals: { count: number; distance_m: number; duration_s: number; elevation_m: number };
   groups: string[];
+  types: { id: string; label: string }[];
+  can_write: boolean;
 };
 
 export type Lap = {
