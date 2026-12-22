@@ -181,10 +181,13 @@ pub static WORKOUTS: Table = Table {
     ],
 };
 
-/// Kde je trénink (např. kalendář Garminu). `state`: pending | sent | failed.
+/// Kde je trénink (např. kalendář Garminu). `state`: pending | sent | failed | scheduled.
+/// `scheduled` = trénink naplánovaný v kalendáři Garminu (načtený z mostu, i když ho tam poslal
+/// někdo jiný, např. n8n); `workout_id` je pak `garmin-cal:<id naplánování>`, `external_id` id tréninku.
+/// Verze 2 přidala `name` a `sport` (starší soubor je doplní prázdné).
 pub static WORKOUT_STATUS: Table = Table {
     name: "workout_status",
-    version: 1,
+    version: 2,
     key: &["athlete_id", "workout_id", "target"],
     columns: &[
         i("athlete_id"),
@@ -195,6 +198,8 @@ pub static WORKOUT_STATUS: Table = Table {
         t("state"),
         t("sent_at"),
         t("error"),
+        t("name"),
+        t("sport"),
     ],
 };
 

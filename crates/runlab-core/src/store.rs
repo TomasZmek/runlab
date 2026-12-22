@@ -70,6 +70,20 @@ impl Store {
         write_file(&path, merged)
     }
 
+    /// Nahradí řádky splňující `old` novými (např. okno kalendáře po novém načtení); soubor zapíše
+    /// i prázdný, ať je vidět, že načtení proběhlo.
+    pub fn replace(&self, table: &Table, old: Expr, new: DataFrame) -> Result<DataFrame> {
+        let new = conform(table, new)?;
+        let path = self.path(table);
+        let lock = self.lock(&path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let merged = match self.read(table)? {
+            Some(df) => conform(table, df)?.lazy().filter(old.not()).collect()?.vstack(&new)?,
+            None => new,
+        };
+        write_file(&path, merged)
+    }
+
     /// Smaže řádky daného zdroje (výslovná akce při odebrání modulu). Vrací počet smazaných.
     pub fn delete_source(&self, table: &Table, source: &str) -> Result<usize> {
         if table.column("source").is_none() {

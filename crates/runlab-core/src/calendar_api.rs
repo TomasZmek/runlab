@@ -9,7 +9,7 @@ use crate::{
     },
     manual::{delete_manual, find, plan_row, plan_update_row, race_row, F, PLAN_STATUS},
     runtime::Runtime,
-    schema::{CALENDAR_BLOCKS, PLAN_ENTRIES, RACES, SOURCE_MANUAL},
+    schema::{CALENDAR_BLOCKS, PLAN_ENTRIES, RACES, SOURCE_MANUAL, WORKOUT_STATUS},
     web::{col_f64, col_str},
 };
 use anyhow::{anyhow, bail, Result};
@@ -68,6 +68,15 @@ pub struct PlanItem {
     pub auto: bool,
     pub rpe: Option<f64>,
     pub feeling: Option<String>,
+    /// Jen u tréninků v příštích dvou týdnech, když runlab zná kalendář Garminu: je ten den něco v hodinkách?
+    pub in_watch: Option<bool>,
+}
+
+/// Trénink naplánovaný v kalendáři Garminu (do hodinek se dostane při synchronizaci).
+#[derive(Serialize, Debug)]
+pub struct WatchItem {
+    pub name: String,
+    pub sport: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -97,6 +106,7 @@ pub struct Day {
     pub races: Vec<String>,
     pub plans: Vec<PlanItem>,
     pub acts: Vec<ActItem>,
+    pub watch: Vec<WatchItem>,
 }
 
 #[derive(Serialize, Debug)]
@@ -135,6 +145,32 @@ pub struct Month {
     pub km: f64,
     pub planned: usize,
     pub done: usize,
+    /// Runlab má načtený kalendář Garminu (modul garmin-bridge, job `kalendar`).
+    pub watch_synced: bool,
+}
+
+/// Na kolik dní dopředu hlídat, že je naplánovaný trénink i v hodinkách (dál to ještě nebývá).
+const WATCH_HORIZON: i64 = 14;
+
+/// Trénink z kalendáře Garminu: (datum, název, sport).
+type Watch = (String, String, Option<String>);
+
+/// Tréninky z kalendáře Garminu v rozsahu. `None` = kalendář ještě nenačtený.
+fn load_watch(rt: &Runtime, from: &str, to: &str) -> Result<Option<Vec<Watch>>> {
+    let Some(df) = rt.store.read(&WORKOUT_STATUS)? else { return Ok(None) };
+    let df = df
+        .lazy()
+        .filter(col("state").eq(lit("scheduled")).and(col("date").gt_eq(lit(from))).and(col("date").lt_eq(lit(to))))
+        .collect()?;
+    let (date, name, sport) = (col_str(&df, "date"), col_str(&df, "name"), col_str(&df, "sport"));
+    let mut out: Vec<_> = (0..df.height())
+        .map(|i| {
+            let n = if name[i].is_empty() { "Trénink".to_string() } else { name[i].clone() };
+            (date[i].clone(), n, Some(sport[i].clone()).filter(|s| !s.is_empty()))
+        })
+        .collect();
+    out.sort();
+    Ok(Some(out))
 }
 
 /// Měsíc po týdnech (pondělí–neděle), včetně přesahu do sousedních měsíců.
@@ -148,6 +184,9 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
     let plans = load_plans(rt, &from, &to)?;
     let blocks = load_blocks(rt, &from, &to)?;
     let races = load_races(rt, &from, &to)?;
+    let watch = load_watch(rt, &from, &to)?;
+    let watch_synced = watch.is_some();
+    let watch = watch.unwrap_or_default();
     let pairs = pair(&plans, &acts);
     let paired: HashMap<&String, ()> = pairs.values().map(|(a, _)| (a, ())).collect();
 
@@ -183,6 +222,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                 races: races.iter().filter(|(rd, _)| *rd == ds).map(|(_, n)| n.clone()).collect(),
                 plans: vec![],
                 acts: vec![],
+                watch: watch.iter().filter(|w| w.0 == ds).map(|w| WatchItem { name: w.1.clone(), sport: w.2.clone() }).collect(),
             };
             for p in plans.iter().filter(|p| p.date == ds) {
                 let kind = plan_kind(&p.text);
@@ -214,6 +254,8 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                     auto: pa.is_some_and(|(_, auto)| *auto),
                     rpe,
                     feeling,
+                    in_watch: (watch_synced && state == "planned" && d <= today + Duration::days(WATCH_HORIZON))
+                        .then_some(!day.watch.is_empty()),
                 });
             }
             for a in acts.iter().filter(|a| a.date == ds) {
@@ -263,6 +305,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
         km: m_km,
         planned: m_plan,
         done: m_done,
+        watch_synced,
     })
 }
 
@@ -509,6 +552,22 @@ mod tests {
         assert!(m.weeks[2].days[4].block.is_none());
         assert_eq!(m.blocks.len(), 1);
         assert!(m.blocks[0].manual);
+        assert!(!m.watch_synced && m.weeks[1].days[0].plans[0].in_watch.is_none(), "kalendář Garminu nenačtený");
+
+        // kalendář Garminu: 5. 3. je v hodinkách, 2. 3. ne; 20. 3. je mimo dva týdny dopředu
+        f.insert("date".into(), "2026-03-20".into());
+        rt.store.upsert(&PLAN_ENTRIES, plan_row(&f).unwrap()).unwrap();
+        let ws = df!("athlete_id" => [crate::schema::DEFAULT_ATHLETE], "workout_id" => ["garmin-cal:1"], "target" => ["garmin"],
+            "date" => ["2026-03-05"], "state" => ["scheduled"], "name" => ["Tempo"]).unwrap();
+        rt.store.upsert(&WORKOUT_STATUS, ws).unwrap();
+        let m = build(&rt, d("2026-03-01"), d("2026-03-01")).unwrap();
+        assert!(m.watch_synced);
+        let w = &m.weeks[1];
+        assert_eq!(w.days[3].watch[0].name, "Tempo");
+        assert_eq!(w.days[0].plans[0].in_watch, Some(false));
+        assert_eq!(w.days[3].plans[0].in_watch, Some(true));
+        assert_eq!(w.days[2].plans[0].in_watch, None, "volno se nehlídá");
+        assert_eq!(m.weeks[3].days[4].plans[0].in_watch, None, "za víc než dva týdny se nehlídá");
     }
 
     #[test]
