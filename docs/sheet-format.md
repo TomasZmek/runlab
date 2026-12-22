@@ -1,7 +1,10 @@
 # Formát Google tabulky od trenérky
 
-Tabulka je trenérčina a se mnou je sdílená jen pro čtení. runlab čte všechny listy a ukládá je
-lokálně do `data/` (Parquet). Do gitu nepatří žádné hodnoty z tabulky, jen tenhle popis struktury.
+Tabulka je trenérčina a se mnou je sdílená jen pro čtení. Listy čte n8n a posílá je modulu `sheet`
+(`POST /m/sheet/import`, token `sheet:write`), který je převede do kanonických tabulek v `data/` (Parquet):
+plán → `plan_entries`, dotazník → `profile`, poznámky → `races` a `calendar_blocks`, platby → `expenses`.
+Listy `Info` a `VÝŽIVA` se neukládají. Do gitu nepatří žádné hodnoty z tabulky, jen tenhle popis struktury
+(syntetická ukázka pro testy: `dev/sheet_sample.json`).
 
 | List | K čemu je pro runlab |
 |---|---|
