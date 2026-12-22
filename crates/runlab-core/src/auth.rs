@@ -99,6 +99,7 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     let p = |s: &str| Some(s.to_string());
     match path {
         "/" | "/activities" | "/api/volume" | "/api/v1/prehled" => p("activities:read"),
+        _ if path.starts_with("/api/v1/aktivity") => p("activities:read"),
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
         _ if path == "/ucet" || path.starts_with("/ucet/") => None,

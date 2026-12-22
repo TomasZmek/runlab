@@ -246,6 +246,15 @@ impl Runtime {
             .collect()
     }
 
+    /// Data zapnutých modulů k aktivitě pro webovou aplikaci (id modulu → JSON), podle oprávnění `<id>:read`.
+    pub fn activity_data(&self, activity_id: &str) -> serde_json::Map<String, serde_json::Value> {
+        self.enabled()
+            .iter()
+            .filter(|m| auth::may(&format!("{}:read", m.manifest().id)))
+            .filter_map(|m| Some((m.manifest().id.to_string(), m.activity_data(self, activity_id)?)))
+            .collect()
+    }
+
     pub fn activity_panels(&self, activity_id: &str) -> Vec<Widget> {
         self.enabled()
             .iter()

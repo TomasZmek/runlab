@@ -23,10 +23,10 @@ pub fn router(rt: Arc<Runtime>) -> Router {
 }
 
 /// Hranice zón v % maximální tepovky (Z1 50–60 … Z5 90–100).
-const ZONES: [(f64, f64); 5] = [(0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 10.0)];
+pub const ZONES: [(f64, f64); 5] = [(0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 10.0)];
 
 /// Maximální tep pro zóny: profil (`max_hr`, nejnovější platný), jinak nejvyšší naměřený, jinak 190.
-fn max_hr(rt: &Runtime) -> (f64, &'static str) {
+pub fn max_hr(rt: &Runtime) -> (f64, &'static str) {
     if let Ok(Some(df)) = rt.store.read(&PROFILE) {
         if let Ok(df) = df.lazy().filter(col("key").eq(lit("max_hr"))).sort(["valid_from"], Default::default()).collect() {
             if let Some(v) = col_str(&df, "value_json").last().and_then(|s| s.trim().parse::<f64>().ok()).filter(|v| *v > 100.0) {

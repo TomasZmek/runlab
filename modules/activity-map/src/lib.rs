@@ -236,6 +236,18 @@ impl Module for ActivityMap {
         )
     }
 
+    /// Webová aplikace kreslí trasu z časové řady jádra; modul dodá jen dlaždice (přes vlastní mezipaměť,
+    /// prohlížeč tak nikdy nemluví s cizím serverem) a atribuci.
+    fn activity_data(&self, rt: &Runtime, activity_id: &str) -> Option<serde_json::Value> {
+        let st = rt.store.read_stream(activity_id).ok()??;
+        if route(&col_f64(&st, "lat"), &col_f64(&st, "lon")).len() < 2 {
+            return None;
+        }
+        let url = rt.config(ID).get("tile_url").unwrap_or(OSM_TILES).to_string();
+        let attribution = if url == OSM_TILES { "© přispěvatelé OpenStreetMap" } else { "mapové podklady: vlastní server" };
+        Some(serde_json::json!({ "tiles": format!("/m/{ID}/dlazdice/{{z}}/{{x}}/{{y}}"), "attribution": attribution, "max_zoom": MAX_ZOOM }))
+    }
+
     fn activity_panels(&self, rt: &Runtime, activity_id: &str) -> Vec<Widget> {
         let Ok(Some(st)) = rt.store.read_stream(activity_id) else { return vec![] };
         let pts = route(&col_f64(&st, "lat"), &col_f64(&st, "lon"));
