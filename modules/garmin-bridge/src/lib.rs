@@ -9,13 +9,17 @@ pub use client::{activities_df, laps_df, scheduled, scheduled_df, stream_df, Gar
 use anyhow::Result;
 use chrono::{Duration, Local, NaiveDate};
 use runlab_core::{
-    jobs::{Event, JobOutcome, JobSpec},
+    jobs::{self, BoxFuture, Event, JobOutcome, JobSpec},
     module::{Capability, ConfigField, Manifest, Module, ModuleConfig},
     runtime::Runtime,
     schema::{ACTIVITIES, ACTIVITY_LAPS, DEFAULT_ATHLETE, HEALTH_DAILY, PROFILE, WORKOUT_STATUS},
     web::{col_f64, col_str},
 };
-use std::{sync::Arc, time::Duration as StdDuration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration as StdDuration,
+};
 
 /// Most odmítá kratší klíč (viz services/garmin-bridge/server.py).
 const MIN_KEY_LEN: usize = 32;
@@ -55,11 +59,12 @@ pub struct GarminBridge {
     http: reqwest::Client,
     /// Pauza mezi dny zdraví, ať most (a Garmin) nezahltíme.
     pause: StdDuration,
+    fails: Fails,
 }
 
 impl GarminBridge {
     pub fn new() -> Result<Self> {
-        Ok(GarminBridge { http: reqwest::Client::builder().timeout(StdDuration::from_secs(120)).build()?, pause: StdDuration::from_millis(300) })
+        Ok(GarminBridge { http: reqwest::Client::builder().timeout(StdDuration::from_secs(120)).build()?, pause: StdDuration::from_millis(300), fails: Fails::default() })
     }
 
 }
@@ -176,29 +181,39 @@ async fn sync_health(rt: Arc<Runtime>, sc: Garmin, pause: StdDuration) -> Result
 }
 
 /// Kolik aktivit za jeden běh jobu `detaily` (Garmin nezahlcovat; zbytek doběhne příště).
-const DETAILS_PER_RUN: usize = 10;
-/// Jak daleko zpět se detaily doplňují.
-const DETAILS_DAYS: i64 = 90;
+/// Při běhu každých 30 minut to je zhruba 1000 aktivit denně, celá historie se tak doplní postupně.
+const DETAILS_PER_RUN: usize = 20;
+/// Od kolika neúspěšných pokusů hlásit aktivitu jako „opakovaně selhává“.
+const DETAILS_REPORT_FAILS: u32 = 3;
 
-/// Kola a časové řady k aktivitám z Garminu, které je ještě nemají (nejnovější první).
-/// Zapsaná řada (i prázdná) značí „staženo“, takže se aktivita nestahuje znovu.
-async fn sync_details(rt: Arc<Runtime>, sc: Garmin, pause: StdDuration) -> Result<JobOutcome> {
+/// Neúspěšné pokusy o detail podle id aktivity (jen v paměti, do restartu).
+type Fails = Arc<Mutex<HashMap<String, u32>>>;
+
+/// Kola a časové řady k aktivitám z Garminu, které je ještě nemají: nejnovější první, postupně
+/// celá historie. Zapsaná řada (i prázdná) značí „staženo“, takže se aktivita nestahuje znovu.
+async fn sync_details(rt: Arc<Runtime>, sc: Garmin, pause: StdDuration, fails: Fails) -> Result<JobOutcome> {
     let Some(df) = rt.store.read(&ACTIVITIES)? else {
         return Ok(JobOutcome { records: 0, message: "zatím žádné aktivity".into() });
     };
-    let from = (Local::now().date_naive() - Duration::days(DETAILS_DAYS)).to_string();
     use polars::prelude::*;
     let df = df
         .lazy()
-        .filter(col("source").eq(lit(SOURCE)).and(col("date").gt_eq(lit(from))))
+        .filter(col("source").eq(lit(SOURCE)))
         .sort(["start"], SortMultipleOptions::default().with_order_descending(true))
         .collect()?;
-    let todo: Vec<(String, String)> = col_str(&df, "id")
+    let tries = |id: &str| fails.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied().unwrap_or(0);
+    let mut missing: Vec<(u32, String, String)> = col_str(&df, "id")
         .into_iter()
         .zip(col_str(&df, "external_id"))
         .filter(|(id, _)| !rt.store.has_stream(id))
-        .take(DETAILS_PER_RUN)
+        .map(|(id, ext)| (tries(&id), id, ext))
         .collect();
+    // nejdřív bez neúspěchů (stabilní řazení drží nejnovější první); selhávající jdou na konec fronty,
+    // takže neblokují ostatní, a výpadek mostu je natrvalo nevyřadí
+    missing.sort_by_key(|m| m.0);
+    let flaky = missing.iter().filter(|m| m.0 >= DETAILS_REPORT_FAILS).count();
+    let todo: Vec<(String, String)> = missing.iter().take(DETAILS_PER_RUN).map(|(_, id, ext)| (id.clone(), ext.clone())).collect();
+    let mut failed_ids = vec![];
     let (mut ok, mut failed, mut last_err) = (0, 0, String::new());
     for (id, ext) in &todo {
         let res: Result<()> = async {
@@ -216,16 +231,30 @@ async fn sync_details(rt: Arc<Runtime>, sc: Garmin, pause: StdDuration) -> Resul
             Ok(()) => ok += 1,
             Err(e) => {
                 failed += 1;
+                failed_ids.push(id.clone());
                 last_err = format!("{id}: {e:#}");
             }
         }
         tokio::time::sleep(pause).await;
     }
+    {
+        let mut f = fails.lock().unwrap_or_else(|e| e.into_inner());
+        for id in failed_ids {
+            *f.entry(id).or_default() += 1;
+        }
+    }
     if ok == 0 && failed > 0 {
         anyhow::bail!("žádný detail aktivity se nepodařilo stáhnout ({failed} chyb, poslední {last_err})");
     }
-    let err = if failed > 0 { format!(", poslední chyba {last_err}") } else { String::new() };
-    Ok(JobOutcome { records: ok as i64, message: format!("detaily aktivit: {ok}, chyb: {failed}{err}") })
+    let left = missing.len() - ok;
+    let mut msg = format!("detaily aktivit: {ok}, chyb: {failed}, zbývá: {left}");
+    if flaky > 0 {
+        msg += &format!(" (z toho opakovaně selhává: {flaky})");
+    }
+    if failed > 0 {
+        msg += &format!(", poslední chyba {last_err}");
+    }
+    Ok(JobOutcome { records: ok as i64, message: msg })
 }
 
 impl Module for GarminBridge {
@@ -247,9 +276,22 @@ impl Module for GarminBridge {
         Ok(())
     }
 
+    /// Po importu nových aktivit hned stáhnout jejich detaily (grafy a mapu), nečekat na další běh.
+    fn on_event(&self, rt: &Arc<Runtime>, event: &Event) -> BoxFuture<()> {
+        let fresh = matches!(event, Event::ActivitiesImported { source, count } if source == SOURCE && *count > 0);
+        let rt = rt.clone();
+        Box::pin(async move {
+            if fresh {
+                // ve vlastní úloze: stahování trvá, smyčka událostí nesmí čekat
+                tokio::spawn(async move { jobs::run_job(&rt, SOURCE, "detaily").await });
+            }
+        })
+    }
+
     fn jobs(&self) -> Vec<JobSpec> {
         let (http, http2, http3, http4, http5, pause) =
             (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
+        let fails = self.fails.clone();
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
                 let sc = client(&http, &rt.config(SOURCE));
@@ -261,7 +303,7 @@ impl Module for GarminBridge {
             }),
             JobSpec::new("detaily", "Kola a časové řady aktivit", INTERVAL, move |rt| {
                 let sc = client(&http3, &rt.config(SOURCE));
-                sync_details(rt, sc, pause)
+                sync_details(rt, sc, pause, fails.clone())
             }),
             JobSpec::new("predikce", "Predikce závodních časů z Garminu", INTERVAL * 12, move |rt| {
                 let sc = client(&http4, &rt.config(SOURCE));
@@ -282,7 +324,6 @@ mod tests {
     use polars::prelude::df;
     use runlab_core::{jobs, store::Store};
     use serde_json::json;
-    use std::collections::HashMap;
 
     const KEY: &str = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
 
@@ -291,6 +332,8 @@ mod tests {
         fn auth(h: &HeaderMap) -> bool {
             h.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {KEY}"))
         }
+        // počítadlo volání kalendáře, vlastní pro každý falešný most
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = Router::new()
             .route(
                 "/activities/by-date",
@@ -342,10 +385,9 @@ mod tests {
             )
             .route(
                 "/calendar",
-                get(|Query(q): Query<HashMap<String, String>>| async move {
+                get(move |Query(q): Query<HashMap<String, String>>| async move {
                     // první volání dva tréninky, další už jen jeden (druhý někdo z kalendáře odebral)
-                    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let from = NaiveDate::parse_from_str(&q["start"], "%Y-%m-%d").unwrap();
                     assert!(q.contains_key("end"));
                     let (d1, d2) = ((from + Duration::days(8)).to_string(), (from + Duration::days(9)).to_string());
@@ -369,7 +411,7 @@ mod tests {
     }
 
     fn runtime(dir: &std::path::Path, url: String, key: &'static str) -> Arc<Runtime> {
-        let m = GarminBridge { http: reqwest::Client::new(), pause: StdDuration::ZERO };
+        let m = GarminBridge { http: reqwest::Client::new(), pause: StdDuration::ZERO, fails: Fails::default() };
         let env = move |k: &str| match k {
             "GARMIN_URL" => Some(url.clone()),
             "GARMIN_API_KEY" => Some(key.to_string()),
@@ -488,6 +530,50 @@ mod tests {
         assert!(matches!(r, jobs::RunResult::Failed(ref e) if e.contains("401")), "{r:?}");
         let runs = jobs::recent_runs(&rt, 5).unwrap().unwrap();
         assert_eq!(runlab_core::web::col_str(&runs, "result"), ["chyba"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn selhavajici_detail_jde_na_konec_fronty() {
+        let d = tmp("fails");
+        let rt = runtime(&d, fake_bridge().await, KEY);
+        // falešný most: detail aktivit s id končícím 3 selže; 13 je nejnovější
+        let acts = df!("id" => ["g:13", "g:14", "g:15"], "athlete_id" => [DEFAULT_ATHLETE; 3], "source" => [SOURCE; 3],
+            "external_id" => ["13", "14", "15"], "date" => ["2026-03-03", "2026-03-02", "2026-03-01"],
+            "start" => ["2026-03-03 07:00:00", "2026-03-02 07:00:00", "2026-03-01 07:00:00"]).unwrap();
+        rt.store.upsert(&ACTIVITIES, acts).unwrap();
+        let fails = Fails::default();
+        let sc = || client(&reqwest::Client::new(), &rt.config(SOURCE));
+        let o = sync_details(rt.clone(), sc(), StdDuration::ZERO, fails.clone()).await.unwrap();
+        assert!(o.message.starts_with("detaily aktivit: 2, chyb: 1, zbývá: 1"), "{}", o.message);
+        for _ in 0..2 {
+            assert!(sync_details(rt.clone(), sc(), StdDuration::ZERO, fails.clone()).await.is_err(), "zbývá jen selhávající");
+        }
+        // nová aktivita přijde na řadu dřív než selhávající, i když je starší
+        let older = df!("id" => ["g:10"], "athlete_id" => [DEFAULT_ATHLETE], "source" => [SOURCE], "external_id" => ["10"],
+            "date" => ["2026-02-01"], "start" => ["2026-02-01 07:00:00"]).unwrap();
+        rt.store.upsert(&ACTIVITIES, older).unwrap();
+        let o = sync_details(rt.clone(), sc(), StdDuration::ZERO, fails.clone()).await.unwrap();
+        assert!(rt.store.has_stream("g:10"));
+        assert!(o.message.contains("opakovaně selhává: 1"), "{}", o.message);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn po_importu_hned_detaily() {
+        let d = tmp("event");
+        let rt = runtime(&d, fake_bridge().await, KEY);
+        jobs::start(&rt);
+        let r = jobs::run_job(&rt, SOURCE, "aktivity").await;
+        assert!(matches!(r, jobs::RunResult::Ok(_)), "{r:?}");
+        let id = col_str(&rt.store.read(&ACTIVITIES).unwrap().unwrap(), "id")[0].clone();
+        for _ in 0..200 {
+            if rt.store.has_stream(&id) {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(20)).await;
+        }
+        assert!(rt.store.has_stream(&id), "detaily se stáhly hned po importu");
         let _ = std::fs::remove_dir_all(&d);
     }
 
