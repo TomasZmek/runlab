@@ -87,6 +87,7 @@ writes:        activities, activity_laps, activity_streams, health_daily, workou
 jobs:          sync-activities (30 min), sync-health (6 h)
 routes:        /m/garmin-bridge/…   (vlastní stránky, volitelné)
 widgets:       stav připojení na dashboard (klasická HTML verze)
+activity_data: data k detailu aktivity ve webové aplikaci (`Module::activity_data`, JSON v /api/v1/aktivity/{id})
 cards:         karty s čísly na přehled webové aplikace (`Module::cards`, JSON v /api/v1/prehled)
 permissions:   garmin:sync, garmin:push-workout
 depends_on:    externí služba garmin-connect (ne jiný modul)
