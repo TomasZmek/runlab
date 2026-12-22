@@ -18,7 +18,7 @@ use polars::prelude::*;
 use runlab_core::{
     detail::line_svg_axis,
     health::by_trust,
-    module::{Capability, Manifest, Module, NavEntry, Widget},
+    module::{Capability, Card, Manifest, Module, NavEntry, Widget},
     runtime::Runtime,
     schema::{ACTIVITIES, HEALTH_DAILY, PLAN_ENTRIES, PROFILE},
     web::{bars_svg_titled, col_f64, col_str, esc},
@@ -270,6 +270,27 @@ impl Module for Readiness {
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
         Some(Router::new().route("/", get(page)).with_state(rt))
+    }
+
+    fn cards(&self, rt: &Runtime) -> Vec<Card> {
+        let Ok(s) = status(rt, Local::now().date_naive()) else { return vec![] };
+        let Some(v) = s.acwr else { return vec![] };
+        let (txt, cls) = acwr_label(v);
+        let tone = match cls {
+            "ok" => "ok",
+            "err" => "bad",
+            _ => "",
+        };
+        vec![Card {
+            module: "",
+            title: "Poměr zátěže 7/28 dní".into(),
+            value: format!("{v:.2}").replace('.', ","),
+            unit: String::new(),
+            note: advice(&s).map_or_else(|| txt.to_string(), |a| format!("{txt}. {a}")),
+            tone,
+            href: "/m/readiness".into(),
+            permission: Some("readiness:read"),
+        }]
     }
 
     fn widgets(&self, rt: &Runtime) -> Vec<Widget> {

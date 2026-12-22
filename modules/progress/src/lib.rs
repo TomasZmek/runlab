@@ -15,7 +15,7 @@ use chrono::{Datelike, Duration, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
     detail::line_svg_axis,
-    module::{Capability, Manifest, Module, NavEntry, Widget},
+    module::{Capability, Card, Manifest, Module, NavEntry, Widget},
     runtime::Runtime,
     schema::{ACTIVITIES, PROFILE},
     web::{bars_svg_titled, col_f64, col_str, esc, hms},
@@ -290,6 +290,34 @@ impl Module for Progress {
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
         Some(Router::new().route("/", get(page)).with_state(rt))
+    }
+
+    fn cards(&self, rt: &Runtime) -> Vec<Card> {
+        let today = Local::now().date_naive();
+        let Some((r, _)) = runs(rt).ok() else { return vec![] };
+        let Some(v) = vo2_at(&r, today) else { return vec![] };
+        let before = vo2_at(&r, today - chrono::Duration::days(91));
+        let (note, tone) = match before {
+            Some(b) if (v - b).round() > 0.0 => (format!("+{:.0} za 3 měsíce", v - b), "ok"),
+            Some(b) if (v - b).round() < 0.0 => (format!("{:.0} za 3 měsíce", v - b), "warn"),
+            Some(_) => ("beze změny za 3 měsíce".to_string(), ""),
+            None => ("z posledních běhů".to_string(), ""),
+        };
+        let half = latest(&profile_history(rt), "pred_half").and_then(|s| s.parse::<f64>().ok());
+        let note = match half {
+            Some(s) => format!("{note} · půlmaraton {}", hms(Some(s))),
+            None => note,
+        };
+        vec![Card {
+            module: "",
+            title: "VO2max".into(),
+            value: format!("{v:.0}"),
+            unit: String::new(),
+            note,
+            tone,
+            href: "/m/progress".into(),
+            permission: Some("progress:read"),
+        }]
     }
 
     fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
