@@ -18,7 +18,8 @@ RUN cargo build --release -p runlab-app
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source=https://github.com/TomasZmek/runlab \
       org.opencontainers.image.description="runlab: jádro a moduly"
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+# tesseract-ocr: import protokolu složení těla z obrázku (modul body, #112)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata tesseract-ocr && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/runlab /usr/local/bin/runlab
 COPY --from=web /web/dist /usr/share/runlab/web
 ENV RUNLAB_DATA=/data GARMIN_URL=http://garmin-connect:8000 BIND=0.0.0.0:8080 RUNLAB_WEB=/usr/share/runlab/web

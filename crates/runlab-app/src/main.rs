@@ -42,6 +42,8 @@ fn modules() -> Result<Vec<Arc<dyn Module>>> {
     m.push(Arc::new(runlab_mod_race_prep::RacePrep));
     #[cfg(feature = "mod-costs")]
     m.push(Arc::new(runlab_mod_costs::Costs));
+    #[cfg(feature = "mod-body")]
+    m.push(Arc::new(runlab_mod_body::Body));
     Ok(m)
 }
 
