@@ -7,13 +7,19 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use polars::prelude::*;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 pub struct Store {
     dir: PathBuf,
+    /// Zámek na soubor: čtení-sloučení-zápis jedné tabulky běží vždy jen jednou naráz (#96).
+    locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
 impl Store {
@@ -21,7 +27,7 @@ impl Store {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)?;
-        let store = Store { dir };
+        let store = Store { dir, locks: Mutex::default() };
         migrate::run(&store)?;
         Ok(store)
     }
@@ -42,10 +48,18 @@ impl Store {
         read_file(&self.path(table))
     }
 
+    /// Zámek souboru; drží se po celou dobu čtení-sloučení-zápisu. Čtení zámek nepotřebuje:
+    /// soubor se nahrazuje přejmenováním, čtenář vidí buď starou, nebo novou verzi.
+    fn lock(&self, path: &Path) -> Arc<Mutex<()>> {
+        self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default().clone()
+    }
+
     /// Přizpůsobí nové řádky schématu, sloučí je se stávajícími (novější vyhrává) a atomicky zapíše.
     pub fn upsert(&self, table: &Table, new: DataFrame) -> Result<DataFrame> {
         let new = conform(table, new)?;
         let path = self.path(table);
+        let lock = self.lock(&path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let keys: Vec<String> = table.key.iter().map(|k| k.to_string()).collect();
         let merged = match self.read(table)? {
             Some(old) => conform(table, old)?
@@ -61,6 +75,8 @@ impl Store {
         if table.column("source").is_none() {
             bail!("tabulka {} nemá sloupec source", table.name);
         }
+        let lock = self.lock(&self.path(table));
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(df) = self.read(table)? else { return Ok(0) };
         let before = df.height();
         let kept = df.lazy().filter(col("source").neq(lit(source))).collect()?;
@@ -76,6 +92,8 @@ impl Store {
         if table.column("id").is_none() {
             bail!("tabulka {} nemá sloupec id", table.name);
         }
+        let lock = self.lock(&self.path(table));
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(df) = self.read(table)? else { return Ok(0) };
         let before = df.height();
         let keep: Vec<bool> = df
@@ -112,6 +130,8 @@ impl Store {
         }
         let path = self.stream_path(activity_id);
         std::fs::create_dir_all(path.parent().unwrap())?;
+        let lock = self.lock(&path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         write_file(&path, df)?;
         Ok(())
     }
@@ -180,10 +200,17 @@ pub(crate) fn read_file(path: &Path) -> Result<Option<DataFrame>> {
 }
 
 pub(crate) fn write_file(path: &Path, mut df: DataFrame) -> Result<DataFrame> {
-    let tmp = path.with_extension("parquet.tmp");
-    ParquetWriter::new(File::create(&tmp)?).finish(&mut df)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(df)
+    // jedinečný dočasný soubor: ani dva zápisy mimo zámek se nepotkají v jednom souboru (#96)
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!("parquet.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let res = File::create(&tmp)
+        .map_err(anyhow::Error::from)
+        .and_then(|f| ParquetWriter::new(f).finish(&mut df).map_err(anyhow::Error::from))
+        .and_then(|_| std::fs::rename(&tmp, path).map_err(anyhow::Error::from));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res.map(|_| df)
 }
 
 #[cfg(test)]
@@ -231,7 +258,7 @@ pub(crate) mod tests {
         let hrv: Vec<_> = back.column("hrv_avg").unwrap().f64().unwrap().into_iter().flatten().collect();
         assert!(hrv.contains(&61.0) && !hrv.contains(&51.0));
         assert_eq!(back.column("rhr").unwrap().null_count(), 3);
-        assert!(!s.path(&HEALTH_DAILY).with_extension("parquet.tmp").exists());
+        assert!(std::fs::read_dir(&dir.0).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
     }
 
     #[test]
@@ -251,5 +278,29 @@ pub(crate) mod tests {
         assert!(conform(&ACTIVITIES, bad).is_err());
         let no_key = df!("athlete_id" => [1i64], "source" => ["a"]).unwrap();
         assert!(conform(&ACTIVITIES, no_key).is_err());
+    }
+
+    #[test]
+    fn soubezne_zapisy_do_jedne_tabulky() {
+        // #96: dříve se zápisy potkaly v jednom .tmp souboru a tabulka se poškodila
+        let dir = TempDir::new("souběh");
+        let s = std::sync::Arc::new(Store::open(&dir.0).unwrap());
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        let date = format!("2026-{:02}-{:02}", t + 1, i + 1);
+                        s.upsert(&HEALTH_DAILY, health("a", &[date.as_str()], &[i as f64])).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(s.read(&HEALTH_DAILY).unwrap().unwrap().height(), 80, "žádný zápis se neztratil");
+        let tmp: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(tmp.is_empty(), "nezůstal dočasný soubor");
     }
 }
