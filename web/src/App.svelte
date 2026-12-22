@@ -11,6 +11,7 @@
   import Vykonnost from './routes/m/Vykonnost.svelte';
   import Priprava from './routes/m/Priprava.svelte';
   import Naklady from './routes/m/Naklady.svelte';
+  import Tabulka from './routes/m/Tabulka.svelte';
   import type { Component } from 'svelte';
 
   const ready = Promise.all([loadMe(), get<NavItem[]>('/api/v1/nav')]);
@@ -24,6 +25,7 @@
     ['/m/progress', Vykonnost],
     ['/m/race-prep', Priprava],
     ['/m/costs', Naklady],
+    ['/m/sheet', Tabulka],
   ];
   const current = $derived.by((): { page: Component<any>; params: Record<string, string> } => {
     for (const [pattern, page] of pages) {
