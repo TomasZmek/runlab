@@ -2,6 +2,7 @@
 
 Napodobuje services/garmin-bridge/server.py: Bearer klíč a odpovědi zabalené do {"data": …}.
 """
+import math
 import random
 from datetime import date, timedelta
 from fastapi import FastAPI, Request
@@ -63,13 +64,17 @@ def splits(aid: int):
 def details(aid: int):
     rnd = random.Random(aid)
     rows, dist, ele, hr = [], 0.0, 250.0, 110.0
+    lat0, lon0 = 50.08 + rnd.uniform(-0.02, 0.02), 14.42 + rnd.uniform(-0.03, 0.03)  # vymyšlený okruh
     for t in range(0, 3000, 5):
         sp = max(2.0, min(4.2, 3.2 + rnd.uniform(-0.4, 0.4)))
         dist += sp * 5
         ele += rnd.uniform(-1.5, 1.5)
         hr = max(100.0, min(185.0, hr + rnd.uniform(-2, 2.6) if t < 2400 else hr + rnd.uniform(-1, 3)))
-        rows.append({"metrics": [float(t), round(hr), round(sp, 2), round(ele, 1), dist, rnd.randint(165, 180)]})
+        a = t / 3000 * 2 * math.pi
+        lat, lon = lat0 + 0.012 * math.sin(a), lon0 + 0.02 * (1 - math.cos(a)) + 0.004 * math.sin(3 * a)
+        rows.append({"metrics": [float(t), round(hr), round(sp, 2), round(ele, 1), dist, rnd.randint(165, 180), lat, lon]})
     return {"metricDescriptors": [{"metricsIndex": 0, "key": "sumDuration"}, {"metricsIndex": 1, "key": "directHeartRate"},
                                   {"metricsIndex": 2, "key": "directSpeed"}, {"metricsIndex": 3, "key": "directElevation"},
-                                  {"metricsIndex": 4, "key": "sumDistance"}, {"metricsIndex": 5, "key": "directRunCadence"}],
+                                  {"metricsIndex": 4, "key": "sumDistance"}, {"metricsIndex": 5, "key": "directRunCadence"},
+                                  {"metricsIndex": 6, "key": "directLatitude"}, {"metricsIndex": 7, "key": "directLongitude"}],
             "activityDetailMetrics": rows}

@@ -10,12 +10,14 @@ path = "src/main.rs"
 
 # Moduly zkompilované do binárky; každý jde vypnout (`--no-default-features` = jen jádro).
 [features]
-default = ["mod-garmin-bridge"]
+default = ["mod-garmin-bridge", "mod-activity-map"]
 mod-garmin-bridge = ["dep:runlab-mod-garmin-bridge"]
+mod-activity-map = ["dep:runlab-mod-activity-map"]
 
 [dependencies]
 runlab-core.workspace = true
 runlab-mod-garmin-bridge = { workspace = true, optional = true }
+runlab-mod-activity-map = { workspace = true, optional = true }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true

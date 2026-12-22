@@ -70,9 +70,10 @@ ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 
 | Modul | Co dělá |
 |---|---|
-| `garmin-bridge` | joby „aktivity“ a „zdravi“ přes Garmin most; ve výchozím stavu zapnutý |
+| `garmin-bridge` | joby „aktivity“, „zdravi“ a „detaily“ (kola a časové řady) přes Garmin most; ve výchozím stavu zapnutý |
+| `activity-map` | mapa trasy v detailu aktivity (Leaflet přibalený v modulu). Podklady OpenStreetMap stahuje runlab přes `/m/activity-map/dlazdice/…` a drží je 30 dní v `data/cache/activity-map/`, prohlížeč s OSM nemluví. Funguje kdekoli na světě, stáhnou se jen dlaždice míst, kde jsi běžel. Ve výchozím stavu vypnutý (posílá dotazy na dlaždice ven), zapíná se na stránce Moduly. Mapy.com (#58) a Google (#59) připravujeme |
 
-Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, výchozí).
+Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, `mod-activity-map`, výchozí).
 `cargo build -p runlab-app --no-default-features` sestaví samotné jádro. Modul závisí jen na
 `runlab-core`, nikdy na jiném modulu; hlídá to `scripts/check-modules.sh` v CI.
 
@@ -148,6 +149,8 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 |---|---|---|
 | `RUNLAB_DATA` | `./data` (v kontejneru `/data`) | složka s Parquet soubory |
 | `GARMIN_URL` | `http://garmin-connect:8000` | adresa Garmin mostu (lze změnit i na stránce Moduly) |
+| `MAP_PROVIDER` | `osm` | mapové podklady modulu activity-map (zatím jen `osm`) |
+| `MAP_TILE_URL` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | adresa dlaždic OSM, např. vlastní dlaždicový server |
 | `GARMIN_API_KEY` | (povinné) | sdílený klíč mostu, aspoň 32 znaků, v `.env` |
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
 | `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu (lze změnit i na stránce Moduly) |
