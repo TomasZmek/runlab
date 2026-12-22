@@ -36,9 +36,18 @@ def acts(start: str, end: str):
                 "startTimeLocal": f"{d} 07:30:00", "activityType": {"typeKey": "running"},
                 "distance": km * 1000.0, "duration": km * 1000 / sp, "averageHR": random.randint(135, 158),
                 "maxHR": 175, "elevationGain": random.randint(20, 120), "calories": km * 70,
-                "averageSpeed": sp, "aerobicTrainingEffect": 3.1})
+                "averageSpeed": sp, "aerobicTrainingEffect": 3.1,
+                "vO2MaxValue": round(48 + (d - date(2025, 1, 1)).days / 120, 1)})
         d += timedelta(days=1)
     return out
+
+@app.get("/race-predictions")
+def race_predictions():
+    # vymyšlené predikce, mírně se zlepšují s časem
+    k = 1 - (date.today() - date(2025, 1, 1)).days / 20000
+    return {"userId": 1, "calendarDate": str(date.today()), "time5K": round(1500 * k),
+            "time10K": round(3120 * k), "timeHalfMarathon": round(6900 * k), "timeMarathon": round(14600 * k)}
+
 
 @app.get("/wellness/hrv")
 def hrv(day: str): return {"hrvSummary": {"lastNightAvg": random.randint(45, 75)}}

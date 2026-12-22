@@ -9,3 +9,5 @@ docs
 !modules/README.md
 .env
 deploy
+web/node_modules
+web/dist

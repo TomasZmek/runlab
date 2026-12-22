@@ -1,0 +1,46 @@
+// Volání JSON API jádra. Relace je v cookie; zápisy nesou hlavičku X-CSRF-Token.
+
+export type Me = { name: string; role: string; csrf: string; can: { sync: boolean; users: boolean; tokens: boolean } };
+export type NavItem = { label: string; href: string; group: 'trenink' | 'analyza' | 'sprava'; legacy: boolean };
+
+let csrf = '';
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Nepřihlášený uživatel jde na přihlášení a pak zpět na aktuální stránku. */
+export function toLogin(): never {
+  location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+  throw new ApiError(401, 'nepřihlášeno');
+}
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (method !== 'GET') headers['X-CSRF-Token'] = csrf;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+  if (r.status === 401) toLogin();
+  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText);
+  const type = r.headers.get('content-type') ?? '';
+  return (type.includes('application/json') ? await r.json() : await r.text()) as T;
+}
+
+export const get = <T>(url: string) => request<T>('GET', url);
+export const post = <T>(url: string, body?: unknown) => request<T>('POST', url, body);
+
+export async function loadMe(): Promise<Me> {
+  const me = await get<Me>('/api/v1/me');
+  csrf = me.csrf;
+  return me;
+}
+
+export async function logout() {
+  await post('/odhlasit');
+  location.href = '/login?next=' + encodeURIComponent('/app/');
+}

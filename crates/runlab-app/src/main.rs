@@ -34,6 +34,14 @@ fn modules() -> Result<Vec<Arc<dyn Module>>> {
     m.push(Arc::new(runlab_mod_activity_map::ActivityMap::new()?));
     #[cfg(feature = "mod-sheet")]
     m.push(Arc::new(runlab_mod_sheet::Sheet));
+    #[cfg(feature = "mod-progress")]
+    m.push(Arc::new(runlab_mod_progress::Progress));
+    #[cfg(feature = "mod-readiness")]
+    m.push(Arc::new(runlab_mod_readiness::Readiness));
+    #[cfg(feature = "mod-race-prep")]
+    m.push(Arc::new(runlab_mod_race_prep::RacePrep));
+    #[cfg(feature = "mod-costs")]
+    m.push(Arc::new(runlab_mod_costs::Costs));
     Ok(m)
 }
 
@@ -284,6 +292,11 @@ fn main() -> Result<()> {
     }
 }
 
+/// Adresář se sestavenou webovou aplikací (`web/dist`); v obrazu `/usr/share/runlab/web`.
+fn web_dir(env: &HashMap<String, String>) -> PathBuf {
+    PathBuf::from(env.get("RUNLAB_WEB").cloned().unwrap_or_else(|| "web/dist".into()))
+}
+
 #[tokio::main]
 async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -310,7 +323,9 @@ async fn serve() -> Result<()> {
         .route("/api/volume", get(api_volume))
         .route("/health", get(|| async { "ok" }))
         .with_state(app.clone())
-        .merge(app.rt.router());
+        .merge(app.rt.router())
+        // nová webová aplikace pod /app a její JSON API (#75)
+        .merge(runlab_core::api::router(app.rt.clone(), web_dir(&env)));
     // celá aplikace za přihlášením (jen /health, /login a /prvni-spusteni jsou veřejné)
     let rt = app.rt.clone();
     let router = runlab_core::auth::protect(auth, Arc::new(move |t: &str, b: String| rt.page(t, b)), router);

@@ -2387,14 +2387,18 @@ dependencies = [
 
 [[package]]
 name = "runlab-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
  "polars",
  "runlab-core",
  "runlab-mod-activity-map",
+ "runlab-mod-costs",
  "runlab-mod-garmin-bridge",
+ "runlab-mod-progress",
+ "runlab-mod-race-prep",
+ "runlab-mod-readiness",
  "runlab-mod-sheet",
  "serde",
  "serde_json",
@@ -2405,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2426,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-activity-map"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2439,8 +2443,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "runlab-mod-costs"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "runlab-core",
+ "serde",
+]
+
+[[package]]
 name = "runlab-mod-garmin-bridge"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2453,8 +2469,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "runlab-mod-progress"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "runlab-core",
+]
+
+[[package]]
+name = "runlab-mod-race-prep"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "runlab-core",
+]
+
+[[package]]
+name = "runlab-mod-readiness"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "runlab-core",
+]
+
+[[package]]
 name = "runlab-mod-sheet"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",

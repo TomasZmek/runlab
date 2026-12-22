@@ -1,0 +1,12 @@
+[package]
+name = "runlab-mod-progress"
+description = "Modul: vývoj výkonnosti (predikce časů z Garminu a dotazníku, VO2max, tempo na stejném tepu, objem a dlouhé běhy)."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+polars.workspace = true

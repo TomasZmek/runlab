@@ -50,13 +50,19 @@ pub fn col_str(df: &DataFrame, name: &str) -> Vec<String> {
 }
 
 pub fn bars_svg(labels: &[String], vals: &[Option<f64>]) -> String {
+    bars_svg_titled(labels, vals, "Týdenní objem")
+}
+
+/// Sloupcový graf s vlastním popiskem pro čtečky obrazovky.
+pub fn bars_svg_titled(labels: &[String], vals: &[Option<f64>], title: &str) -> String {
     let max = vals.iter().flatten().cloned().fold(1.0_f64, f64::max);
     let w = 36.0;
     let h = 120.0;
     let mut s = format!(
-        "<svg viewBox=\"0 0 {} {}\" width=\"100%\" role=\"img\" aria-label=\"Týdenní objem\">",
+        "<svg viewBox=\"0 0 {} {}\" width=\"100%\" role=\"img\" aria-label=\"{}\">",
         w * labels.len() as f64,
-        h + 30.0
+        h + 30.0,
+        esc(title)
     );
     for (i, (l, v)) in labels.iter().zip(vals).enumerate() {
         let v = v.unwrap_or(0.0);

@@ -115,6 +115,27 @@ pub struct Widget {
     pub permission: Option<&'static str>,
 }
 
+/// Karta s jedním číslem pro přehled webové aplikace (`GET /api/v1/prehled`).
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct Card {
+    /// Modul, který kartu vyrobil (doplní jádro).
+    pub module: &'static str,
+    pub title: String,
+    /// Hlavní hodnota už naformátovaná (`1,04`, `54`, `1:50:52`).
+    pub value: String,
+    /// Jednotka za hodnotou (`ms`, `dní`); prázdná = žádná.
+    pub unit: String,
+    /// Krátký doplňující text pod hodnotou.
+    pub note: String,
+    /// Barva poznámky: `ok`, `warn`, `bad`, nebo prázdné (neutrální).
+    pub tone: &'static str,
+    /// Kam karta vede (stránka modulu); prázdné = nikam.
+    pub href: String,
+    /// Oprávnění potřebné k zobrazení (např. `readiness:read`).
+    #[serde(skip)]
+    pub permission: Option<&'static str>,
+}
+
 pub trait Module: Send + Sync + 'static {
     fn manifest(&self) -> &'static Manifest;
 
@@ -135,6 +156,11 @@ pub trait Module: Send + Sync + 'static {
 
     /// Widgety na přehled (volá se jen u zapnutého modulu).
     fn widgets(&self, _rt: &Runtime) -> Vec<Widget> {
+        vec![]
+    }
+
+    /// Karty s čísly na přehled webové aplikace (volá se jen u zapnutého modulu).
+    fn cards(&self, _rt: &Runtime) -> Vec<Card> {
         vec![]
     }
 

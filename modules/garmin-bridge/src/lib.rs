@@ -12,8 +12,8 @@ use runlab_core::{
     jobs::{Event, JobOutcome, JobSpec},
     module::{Capability, ConfigField, Manifest, Module, ModuleConfig},
     runtime::Runtime,
-    schema::{ACTIVITIES, ACTIVITY_LAPS, HEALTH_DAILY},
-    web::col_str,
+    schema::{ACTIVITIES, ACTIVITY_LAPS, DEFAULT_ATHLETE, HEALTH_DAILY, PROFILE},
+    web::{col_f64, col_str},
 };
 use std::{sync::Arc, time::Duration as StdDuration};
 
@@ -75,7 +75,8 @@ fn client(http: &reqwest::Client, cfg: &ModuleConfig) -> Garmin {
 /// Aktivity: první běh stáhne historii (od `sync_from`, jinak rok zpět), další jen posledních 14 dní.
 async fn sync_activities(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
     let today = Local::now().date_naive();
-    let from = if rt.store.exists(&ACTIVITIES) {
+    // Bez jediné hodnoty VO2max (data z doby před #24) se historie stáhne znovu, ať se doplní.
+    let from = if rt.store.exists(&ACTIVITIES) && has_vo2max(&rt) {
         today - Duration::days(14)
     } else {
         rt.config(SOURCE)
@@ -88,6 +89,47 @@ async fn sync_activities(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
     rt.store.upsert(&ACTIVITIES, acts)?;
     rt.publish(Event::ActivitiesImported { source: SOURCE.into(), count: n });
     Ok(JobOutcome { records: n as i64, message: format!("aktivity od {from}: {n}") })
+}
+
+fn has_vo2max(rt: &Runtime) -> bool {
+    rt.store.read(&ACTIVITIES).ok().flatten().is_some_and(|df| col_f64(&df, "vo2max").iter().any(Option::is_some))
+}
+
+/// Predikce závodních časů z Garminu do profilu (`pred_5k` … `pred_marathon`, sekundy).
+/// Nový řádek jen při změně, takže v profilu vzniká historie predikcí.
+async fn sync_predictions(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
+    let today = Local::now().date_naive();
+    let v = sc.get("/race-predictions").await?;
+    let Some((day, vals)) = client::predictions(&v, today) else {
+        return Ok(JobOutcome { records: 0, message: "Garmin predikce nevrátil".into() });
+    };
+    let latest = latest_profile(&rt)?;
+    let changed: Vec<(&str, f64)> = vals.into_iter().filter(|(k, s)| latest.get(*k).is_none_or(|old| (old - s).abs() >= 1.0)).collect();
+    if changed.is_empty() {
+        return Ok(JobOutcome { records: 0, message: "predikce beze změny".into() });
+    }
+    let n = changed.len();
+    let df = polars::df!(
+        "athlete_id" => vec![DEFAULT_ATHLETE; n], "source" => vec![SOURCE; n],
+        "key" => changed.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "valid_from" => vec![day.clone(); n],
+        "value_json" => changed.iter().map(|(_, s)| format!("{s:.0}")).collect::<Vec<_>>()
+    )?;
+    rt.store.upsert(&PROFILE, df)?;
+    Ok(JobOutcome { records: n as i64, message: format!("změněné predikce: {n} (k {day})") })
+}
+
+/// Nejnovější predikce z Garminu uložené v profilu.
+fn latest_profile(rt: &Runtime) -> Result<std::collections::HashMap<String, f64>> {
+    use polars::prelude::*;
+    let mut out = std::collections::HashMap::new();
+    let Some(df) = rt.store.read(&PROFILE)? else { return Ok(out) };
+    let df = df.lazy().filter(col("source").eq(lit(SOURCE))).sort(["valid_from"], Default::default()).collect()?;
+    for (k, v) in col_str(&df, "key").into_iter().zip(col_str(&df, "value_json")) {
+        if let Ok(s) = v.trim().parse::<f64>() {
+            out.insert(k, s);
+        }
+    }
+    Ok(out)
 }
 
 /// Zdraví: první běh 30 dní zpět, další jen poslední 3 dny (Garmin data dopočítává se zpožděním).
@@ -185,7 +227,7 @@ impl Module for GarminBridge {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let (http, http2, http3, pause) = (self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
+        let (http, http2, http3, http4, pause) = (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
                 let sc = client(&http, &rt.config(SOURCE));
@@ -198,6 +240,10 @@ impl Module for GarminBridge {
             JobSpec::new("detaily", "Kola a časové řady aktivit", INTERVAL, move |rt| {
                 let sc = client(&http3, &rt.config(SOURCE));
                 sync_details(rt, sc, pause)
+            }),
+            JobSpec::new("predikce", "Predikce závodních časů z Garminu", INTERVAL * 12, move |rt| {
+                let sc = client(&http4, &rt.config(SOURCE));
+                sync_predictions(rt, sc)
             }),
         ]
     }
@@ -233,6 +279,13 @@ mod tests {
                             "activityType": {"typeKey": "running"}, "distance": 10000.0, "duration": 3000.0, "averageSpeed": 3.33
                         }]})),
                     )
+                }),
+            )
+            .route(
+                "/race-predictions",
+                get(|| async {
+                    Json(json!({"data": {"calendarDate": "2026-03-01", "time5K": 1490.0, "time10K": 3105.4,
+                        "timeHalfMarathon": 6890.0, "timeMarathon": 0}}))
                 }),
             )
             .route(
@@ -361,6 +414,13 @@ mod tests {
         // druhý běh zdraví už jen 3 dny
         let r = jobs::run_job(&rt, SOURCE, "zdravi").await;
         assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 3));
+
+        // predikce: maraton 0 se zahodí, druhý běh beze změny nic nezapíše
+        let r = jobs::run_job(&rt, SOURCE, "predikce").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 3), "{r:?}");
+        assert_eq!(latest_profile(&rt).unwrap()["pred_10k"], 3105.0);
+        let r = jobs::run_job(&rt, SOURCE, "predikce").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 0), "{r:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -373,5 +433,18 @@ mod tests {
         let runs = jobs::recent_runs(&rt, 5).unwrap().unwrap();
         assert_eq!(runlab_core::web::col_str(&runs, "result"), ["chyba"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn predikce_z_odpovedi() {
+        let today = NaiveDate::from_ymd_opt(2026, 3, 5).unwrap();
+        let (day, v) = client::predictions(&json!({"time5K": 1500.0, "time10K": -1}), today).unwrap();
+        assert_eq!((day.as_str(), v), ("2026-03-05", vec![("pred_5k", 1500.0)]));
+        let arr = json!([{"calendarDate": "2026-03-02", "time5K": 1510.0}, {"calendarDate": "2026-03-04", "time5K": 1495.0}]);
+        assert_eq!(client::predictions(&arr, today).unwrap(), ("2026-03-04".into(), vec![("pred_5k", 1495.0)]));
+        assert!(client::predictions(&json!(null), today).is_none());
+        assert!(client::predictions(&json!({"time5K": 0}), today).is_none());
+        let a = activities_df(&[json!({"activityId": 1, "startTimeLocal": "2026-03-01 07:00:00", "vO2MaxValue": 52.0})]).unwrap();
+        assert_eq!(runlab_core::web::col_f64(&a, "vo2max"), vec![Some(52.0)]);
     }
 }

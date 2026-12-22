@@ -16,6 +16,7 @@ hodinky ⇄ Garmin Connect ⇄ garmin-connect (Python most) ⇄ core (Rust) ⇄ 
 | `services/garmin-bridge/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
 | `crates/runlab-core/` | Rust 2021, axum 0.8, Polars 0.50 | jádro: úložiště, web shell (nezná žádný modul) |
 | `crates/runlab-app/` | Rust 2021, tokio | spustitelná aplikace: jádro + moduly, stránky |
+| `web/` | TypeScript, Svelte 5, Vite | nová webová aplikace pod `/app` nad JSON API jádra (#75); postupně nahrazuje HTML stránky skládané serverem |
 | `modules/garmin-bridge/` | Rust, reqwest (rustls) | modul: aktivity a zdraví z Garmin mostu |
 
 Most nemá žádnou logiku ani úložiště, jen hlídá vstupy a nepouští ven chyby Garminu (mohou obsahovat
@@ -70,9 +71,14 @@ ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 
 | Modul | Co dělá |
 |---|---|
-| `garmin-bridge` | joby „aktivity“, „zdravi“ a „detaily“ (kola a časové řady) přes Garmin most; ve výchozím stavu zapnutý |
+| `garmin-bridge` | joby „aktivity“ (včetně VO2max), „zdravi“, „detaily“ (kola a časové řady) a „predikce“ (závodní časy do profilu, při změně) přes Garmin most; ve výchozím stavu zapnutý |
 | `sheet` | import tabulky trenérky (#19): plán po dnech, tempa a PB z dotazníku, závody a blokace z Poznámek, měsíční platby. Data posílá n8n na `POST /m/sheet/import` (token `sheet:write`), přijímá i surovou odpověď Google Sheets API `values:batchGet`. Co z tabulky zmizí, zmizí i z runlabu; úpravy plánu v runlabu (vazba na aktivitu, stav, RPE) zůstávají. Sloupce A:B dotazníku (osobní a zdravotní údaje) se nečtou. Ukázka: `dev/sheet_sample.json` |
+| `progress` | vývoj výkonnosti (#24): stránka Výkonnost a widget. Predikce časů z Garminu (5 km až maraton, s historií a změnou za 3 měsíce) vedle osobních rekordů a temp z dotazníku trenérky, VO2max z běhů, tempo běhů v aerobním pásmu tepu (70–80 % maxima) po měsících, měsíční objem, počet běhů od 15 km a nejdelší běh. Jen čte, oprávnění `progress:read`. |
+| `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a widget na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
+| `readiness` | zátěž a regenerace (#25): stránka Regenerace a widget. Poměr akutní (7 dní) a chronické (28 dní) zátěže z TRIMP (průměrný tep, klidový tep z denního zdraví, maximální z profilu nebo naměřený), HRV, klidový tep a spánek za 7 dní proti 28dennímu základu, grafy za 42 dní (zátěž, poměr, HRV, klidový tep, body battery), plán na dnešek a zítřek a krátké doporučení. Jen čte, oprávnění `readiness:read`. |
+| `race-prep` | příprava na závody (#23): stránka Příprava a widget s nejbližším závodem. U nadcházejících závodů odpočet, cílové tempo z cílového času, tempo z dotazníku trenérky, km po týdnech a nejdelší běh za posledních 8 týdnů (v % vzdálenosti závodu), zbývající tréninky z plánu; u proběhlých výsledek (běh ze dne závodu) proti cíli. Jen čte (`races`, aktivity, plán, profil), oprávnění `race-prep:read`. |
 | `activity-map` | mapa trasy v detailu aktivity (Leaflet přibalený v modulu). Podklady OpenStreetMap stahuje runlab přes `/m/activity-map/dlazdice/…` a drží je 30 dní v `data/cache/activity-map/`, prohlížeč s OSM nemluví. Funguje kdekoli na světě, stáhnou se jen dlaždice míst, kde jsi běžel. Ve výchozím stavu zapnutý; vypnout jde na stránce Moduly (pak runlab nic na OSM neposílá). Mapy.com (#58) a Google (#59) připravujeme |
+| `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a widget na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
 
 Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, `mod-activity-map`, `mod-sheet`, výchozí).
 `cargo build -p runlab-app --no-default-features` sestaví samotné jádro. Modul závisí jen na
@@ -111,8 +117,28 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /audit` | audit (jen správce) |
 | `POST /login/kod`, `POST /ucet/2fa` | druhý faktor (TOTP) |
 | `GET /health` | `ok` (veřejné, pro healthcheck) |
+| `GET /app/…` | nová webová aplikace (sestavený `web/`); neznámá cesta bez přípony vrací `index.html` |
+| `GET /api/v1/me` | JSON: přihlášený uživatel, role, CSRF token pro zápisy, co smí (synchronizace, uživatelé, tokeny) |
+| `GET /api/v1/prehled` | JSON přehledu (oprávnění `activities:read`): týden plán proti skutečnosti s napárovanými aktivitami, čas v pohybu proti minulému týdnu, km po týdnech za rok (i týdny bez běhu), HRV / klidový tep / spánek (poslední hodnota, průměr 7 a 28 dní), nejbližší závod, poslední aktivity a karty modulů |
+| `GET /api/v1/nav` | JSON: menu podle zapnutých modulů a oprávnění, skupiny `trenink` / `analyza` / `sprava`; `legacy` = stránka je zatím jen v klasické verzi |
 
-Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují.
+Klasické stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují. Nová aplikace (`/app`)
+je za stejným přihlášením: relace z cookie, zápisy z ní nesou hlavičku `X-CSRF-Token`.
+
+### Webová aplikace (`web/`)
+
+Svelte 5 + Vite + TypeScript, bez serverového renderování: build je statický adresář, který servíruje jádro
+(`RUNLAB_WEB`). V Docker obrazu se staví v samostatné fázi, na NASu Node není potřeba. Vývoj:
+
+```
+cd web && npm ci
+npm run dev          # http://localhost:5173/app/, API a přihlášení jdou na runlab (RUNLAB_URL, výchozí 127.0.0.1:8080)
+npm run check        # typy a Svelte kontroly
+npm run build        # web/dist, odkud ho runlab servíruje (cargo run v kořeni repozitáře)
+```
+
+Design tokeny (barvy, mezery, písmo, světlý a tmavý režim) jsou v `web/src/app.css`. Písma Inter a Space Grotesk
+jsou součástí buildu, aplikace nic nestahuje z cizích serverů.
 
 ## Přístup
 
@@ -154,6 +180,7 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 | `MAP_TILE_URL` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | adresa dlaždic OSM, např. vlastní dlaždicový server |
 | `GARMIN_API_KEY` | (povinné) | sdílený klíč mostu, aspoň 32 znaků, v `.env` |
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
+| `RUNLAB_WEB` | `web/dist` (v kontejneru `/usr/share/runlab/web`) | sestavená webová aplikace servírovaná pod `/app` |
 | `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu (lze změnit i na stránce Moduly) |
 | `GARMINTOKENS` | `/data/tokens` | složka s Garmin tokenem (most) |
 
@@ -199,7 +226,8 @@ Nový balíček na ghcr.io je soukromý: po prvním vydání ho v GitHubu přepn
 ## CI
 
 `.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `services/garmin-bridge/`)
-a `cargo test` + `cargo clippy` celého workspace, kontroly modularity a u PR zkušební sestavení obou obrazů.
+a `cargo test` + `cargo clippy` celého workspace, kontroly modularity, kontrolu a build webové aplikace
+(`npm run check`, `npm run build` ve `web/`) a u PR zkušební sestavení obou obrazů.
 `.github/workflows/docker.yml` publikuje obrazy při vydání (viz výše).
 
 ## Stav

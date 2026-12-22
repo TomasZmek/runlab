@@ -49,6 +49,7 @@ pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
     let (mut name, mut typ) = (vec![], vec![]);
     let (mut dist, mut dur, mut hr, mut maxhr, mut elev, mut kcal, mut speed, mut te) =
         (vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let mut vo2 = vec![];
 
     for a in items {
         let Some(aid) = a.get("activityId").and_then(Value::as_i64) else { continue };
@@ -72,6 +73,7 @@ pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
         kcal.push(f(a, "calories"));
         speed.push(f(a, "averageSpeed"));
         te.push(f(a, "aerobicTrainingEffect"));
+        vo2.push(f(a, "vO2MaxValue"));
     }
 
     let n = id.len();
@@ -80,7 +82,7 @@ pub fn activities_df(items: &[Value]) -> Result<DataFrame> {
         "external_id" => ext, "start" => start, "date" => date, "week" => week, "month" => month,
         "name" => name, "type" => typ, "distance_m" => dist, "duration_s" => dur,
         "avg_hr" => hr, "max_hr" => maxhr, "elevation_m" => elev, "kcal" => kcal,
-        "avg_speed" => speed, "aerobic_te" => te
+        "avg_speed" => speed, "aerobic_te" => te, "vo2max" => vo2
     )?)
 }
 
@@ -207,4 +209,27 @@ pub fn stream_df(activity_id: &str, v: &Value) -> Result<DataFrame> {
     )?;
     // stejný čas dvakrát (Garmin občas) = klíč by kolidoval
     Ok(df.unique_stable(Some(&["t".to_string()]), UniqueKeepStrategy::First, None)?)
+}
+
+/// Klíče predikcí v profilu a odpovídající pole odpovědi Garminu (sekundy).
+pub const PREDICTIONS: &[(&str, &str)] =
+    &[("pred_5k", "time5K"), ("pred_10k", "time10K"), ("pred_half", "timeHalfMarathon"), ("pred_marathon", "timeMarathon")];
+
+/// Predikce závodních časů z `/race-predictions`: den a hodnoty v sekundách podle klíčů profilu.
+/// Garmin vrací objekt, s rozsahem dat pole; bere se nejnovější den. `None`, když nic nedává smysl.
+pub fn predictions(v: &Value, today: NaiveDate) -> Option<(String, Vec<(&'static str, f64)>)> {
+    let latest = match v {
+        Value::Array(items) => items.iter().max_by_key(|i| i.get("calendarDate").and_then(Value::as_str).unwrap_or("").to_string())?,
+        Value::Object(_) => v,
+        _ => return None,
+    };
+    let day = latest
+        .get("calendarDate")
+        .and_then(Value::as_str)
+        .and_then(|s| NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok())
+        .unwrap_or(today);
+    // nesmyslné hodnoty (0, záporné, nad 24 h) se zahodí
+    let vals: Vec<(&'static str, f64)> =
+        PREDICTIONS.iter().filter_map(|(k, g)| Some((*k, f(latest, g).filter(|s| *s > 0.0 && *s < 86_400.0)?))).collect();
+    (!vals.is_empty()).then(|| (day.to_string(), vals))
 }
