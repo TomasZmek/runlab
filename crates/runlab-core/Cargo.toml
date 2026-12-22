@@ -19,6 +19,8 @@ sha1.workspace = true
 hmac.workspace = true
 qrcode.workspace = true
 form_urlencoded.workspace = true
+regex.workspace = true
+pdf-extract.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

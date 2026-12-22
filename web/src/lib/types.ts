@@ -83,9 +83,26 @@ export type ActivityDetail = {
   activity: Record<string, string | number | null> & { id: string; name: string; type: string; group: string; start: string };
   plan: string | null;
   laps: Lap[];
-  zones: { max_hr: number; max_hr_source: string; bounds: [number, number][]; seconds: number[] } | null;
+  zones: (Zones & { seconds: number[] }) | null;
   streams: Streams | null;
   modules: { 'activity-map'?: MapInfo } & Record<string, unknown>;
+};
+
+// ---------- zóny ----------
+
+/** Hranice zón platné pro den (horní u Z5 jen když je znám max. tep). */
+export type Zones = { bounds: [number, number | null][]; source: string; kind: 'test' | 'percent'; lt1: number | null; lt2: number | null };
+export type LactateStep = { speed: number | null; hr: number | null; lactate: number | null };
+export type ZoneSet = {
+  from: number[];
+  max: number | null;
+  lt1: number | null;
+  lt2: number | null;
+  note: string;
+  lt1_speed: number | null;
+  lt2_speed: number | null;
+  resting_lactate: number | null;
+  steps: LactateStep[];
 };
 
 // ---------- kalendář ----------

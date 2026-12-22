@@ -3,7 +3,7 @@
 
 use crate::{
     activities, calendar,
-    detail::{max_hr, smooth, zone_seconds, ZONES},
+    detail::smooth,
     runtime::Runtime,
     schema::{ACTIVITIES, ACTIVITY_LAPS},
     web::{col_f64, col_str},
@@ -227,10 +227,9 @@ pub struct Lap {
 
 #[derive(Serialize, Debug)]
 pub struct Zones {
-    pub max_hr: f64,
-    pub max_hr_source: &'static str,
-    /// Spodní a horní hranice zón v tepech (horní u Z5 = max. tep).
-    pub bounds: Vec<(f64, f64)>,
+    /// Hranice zón platné v den aktivity (laktátový test, jinak % z max. tepu) a jejich původ.
+    #[serde(flatten)]
+    pub zones: crate::zones::Resolved,
     pub seconds: [f64; 5],
 }
 
@@ -354,13 +353,8 @@ fn one(rt: &Runtime, id: &str) -> Result<Option<Detail>> {
             let sorted = st.clone().lazy().sort(["t"], Default::default()).collect()?;
             let (t, hr) = (col_f64(&sorted, "t"), col_f64(&sorted, "hr"));
             if hr.iter().any(Option::is_some) {
-                let (m, src) = max_hr(rt);
-                zones = Some(Zones {
-                    max_hr: m,
-                    max_hr_source: src,
-                    bounds: ZONES.iter().map(|(lo, hi)| ((lo * m).round(), (hi.min(1.0) * m).round())).collect(),
-                    seconds: zone_seconds(&t, &hr, m),
-                });
+                let z = crate::zones::for_date(rt, &date);
+                zones = Some(Zones { seconds: crate::zones::seconds(&t, &hr, &z.bounds), zones: z });
             }
             series = Some(streams(&st)?);
         } else {

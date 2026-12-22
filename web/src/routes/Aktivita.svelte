@@ -134,7 +134,7 @@
             {#each d.zones.seconds as sec, i (i)}
               <tr>
                 <th><i style:background={zoneColors[i]}></i>Z{i + 1}</th>
-                <td class="muted">{d.zones.bounds[i][0]}–{i === 4 ? 'max' : d.zones.bounds[i][1]}</td>
+                <td class="muted">{d.zones.bounds[i][0]}–{d.zones.bounds[i][1] ?? 'max'}</td>
                 <td class="bar"><span style:width="{(sec / zoneTotal) * 100}%" style:background={zoneColors[i]}></span></td>
                 <td class="num">{clock(sec)}</td>
                 <td class="num muted">{num((sec / zoneTotal) * 100)} %</td>
@@ -142,7 +142,10 @@
             {/each}
           </tbody>
         </table>
-        <p class="muted small">Maximální tep {num(d.zones.max_hr)} ({d.zones.max_hr_source}), zóny po 10 % od 50 %.</p>
+        <p class="muted small">
+          Zóny: {d.zones.source}{d.zones.lt1 ? ` · aerobní práh ${d.zones.lt1}` : ''}{d.zones.lt2 ? ` · anaerobní práh ${d.zones.lt2}` : ''}.
+          <a href="/app/zony" onclick={link}>{d.zones.kind === 'test' ? 'Zóny' : 'Zadat zóny z laktátového testu'}</a>
+        </p>
       </section>
     {/if}
 

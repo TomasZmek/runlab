@@ -115,6 +115,8 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `POST /api/v1/plan`, `POST` / `DELETE /api/v1/plan/{id}` | zápis, úprava (jen poslaná pole; u importovaných položek jen stav, RPE, pocity a vazba na aktivitu) a smazání ruční položky plánu (`plan:write`, JSON) |
 | `POST /api/v1/kalendar/blokace`, `DELETE /api/v1/kalendar/blokace/{id}` | zápis a smazání ruční blokace (`plan:write`, JSON) |
 | `GET /api/v1/zavody`, `POST /api/v1/zavody`, `DELETE /api/v1/zavody/{id}` | závody rozdělené na nadcházející a proběhlé, zápis a smazání ručního závodu (`plan:read` / `plan:write`, JSON) |
+| `GET /api/v1/zony`, `POST /api/v1/zony`, `DELETE /api/v1/zony/{platí_od}` | tepové zóny z laktátového testu s historií (aktivita se počítá podle zón platných v její den, bez testu po 10 % z max. tepu), zápis a smazání (`plan:read` / `plan:write`) |
+| `POST /api/v1/zony/import` | tělo = PDF protokol laktátového testu (VitMed): vrátí návrh zón, prahů a kroků testu k uložení, nic neukládá; jméno ani datum narození se nečtou (`plan:write`, max. 10 MB) |
 | `GET /api/v1/moduly`, `POST /api/v1/moduly/{id}/zapnout` · `/vypnout` · `/nastaveni`, `POST /api/v1/moduly/duvera` | stav modulů, zapnutí a vypnutí, netajná nastavení a pořadí důvěry zdrojů (`modules:read` / `modules:manage`, JSON; tajné hodnoty API nevrací) |
 | `GET /api/v1/joby`, `POST /api/v1/joby/{modul}/{job}` | joby zapnutých modulů a posledních 50 běhů; spuštění jobu na pozadí, 202 (`jobs:read` / `jobs:run`) |
 | `GET /api/v1/ucet`, `POST /api/v1/ucet/heslo`, `POST /api/v1/ucet/2fa` | vlastní účet: změna hesla, druhý faktor (TOTP, záložní kódy jen jednou); jen po přihlášení, ne API tokenem |

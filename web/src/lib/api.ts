@@ -41,6 +41,28 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 }
 
 export const get = <T>(url: string) => request<T>('GET', url);
+
+/** Nahrání souboru jako těla požadavku (např. PDF protokolu). */
+export async function upload<T>(url: string, file: File): Promise<T> {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'X-CSRF-Token': csrf, 'Content-Type': file.type || 'application/octet-stream' },
+    credentials: 'same-origin',
+    body: file,
+  });
+  if (r.status === 401) toLogin();
+  const text = await r.text();
+  if (!r.ok) {
+    let msg = text || r.statusText;
+    try {
+      msg = JSON.parse(text).error ?? msg;
+    } catch {
+      /* odpověď není JSON */
+    }
+    throw new ApiError(r.status, msg);
+  }
+  return JSON.parse(text) as T;
+}
 export const post = <T>(url: string, body?: unknown) => request<T>('POST', url, body);
 export const del = <T>(url: string) => request<T>('DELETE', url);
 
