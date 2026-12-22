@@ -131,3 +131,80 @@ pub async fn fetch_wellness_day(sc: &Garmin, day: NaiveDate) -> Result<DataFrame
     )
     .context("wellness df")
 }
+
+/// Kola aktivity z odpovědi `/activities/{id}/splits` (`lapDTOs`).
+pub fn laps_df(activity_id: &str, v: &Value) -> Result<DataFrame> {
+    let laps = v.get("lapDTOs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let (mut lap, mut off, mut dist, mut dur, mut hr, mut mx, mut spd, mut el) =
+        (vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let mut acc = 0.0;
+    for (i, l) in laps.iter().enumerate() {
+        let d = f(l, "duration");
+        lap.push(l.get("lapIndex").and_then(Value::as_i64).unwrap_or(i as i64 + 1));
+        off.push(Some(acc));
+        acc += d.unwrap_or(0.0);
+        dist.push(f(l, "distance"));
+        dur.push(d);
+        hr.push(f(l, "averageHR"));
+        mx.push(f(l, "maxHR"));
+        spd.push(f(l, "averageSpeed"));
+        el.push(f(l, "elevationGain"));
+    }
+    let n = lap.len();
+    Ok(df!(
+        "athlete_id" => vec![DEFAULT_ATHLETE; n], "activity_id" => vec![activity_id; n], "lap" => lap,
+        "start_offset_s" => off, "distance_m" => dist, "duration_s" => dur, "avg_hr" => hr, "max_hr" => mx,
+        "avg_speed" => spd, "elevation_m" => el
+    )?)
+}
+
+/// Časová řada z odpovědi `/activities/{id}/details`: `metricDescriptors` říká, na kterém indexu
+/// v `activityDetailMetrics[].metrics` je která veličina. Neznámé nebo chybějící = null.
+pub fn stream_df(activity_id: &str, v: &Value) -> Result<DataFrame> {
+    let desc = v.get("metricDescriptors").and_then(Value::as_array).cloned().unwrap_or_default();
+    let idx = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            desc.iter()
+                .find(|d| d.get("key").and_then(Value::as_str) == Some(k))
+                .and_then(|d| d.get("metricsIndex").and_then(Value::as_u64))
+                .map(|i| i as usize)
+        })
+    };
+    let (i_dur, i_ts, i_hr, i_spd, i_ele, i_cad, i_dist, i_lat, i_lon) = (
+        idx(&["sumDuration", "sumElapsedDuration"]),
+        idx(&["directTimestamp"]),
+        idx(&["directHeartRate"]),
+        idx(&["directSpeed"]),
+        idx(&["directElevation"]),
+        idx(&["directRunCadence", "directDoubleCadence", "directBikeCadence"]),
+        idx(&["sumDistance"]),
+        idx(&["directLatitude"]),
+        idx(&["directLongitude"]),
+    );
+    let rows = v.get("activityDetailMetrics").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut cols: [Vec<Option<f64>>; 8] = Default::default();
+    let mut t = vec![];
+    let mut first_ts = None;
+    for r in &rows {
+        let Some(m) = r.get("metrics").and_then(Value::as_array) else { continue };
+        let at = |i: Option<usize>| i.and_then(|i| m.get(i)).and_then(Value::as_f64);
+        let secs = at(i_dur).or_else(|| {
+            let ts = at(i_ts)?;
+            let f0 = *first_ts.get_or_insert(ts);
+            Some((ts - f0) / 1000.0)
+        });
+        let Some(secs) = secs else { continue };
+        t.push(secs);
+        for (c, i) in cols.iter_mut().zip([i_hr, i_spd, i_ele, i_cad, i_dist, i_lat, i_lon, None]) {
+            c.push(at(i));
+        }
+    }
+    let n = t.len();
+    let [hr, spd, ele, cad, dist, lat, lon, _] = cols;
+    let df = df!(
+        "athlete_id" => vec![DEFAULT_ATHLETE; n], "activity_id" => vec![activity_id; n], "t" => t,
+        "hr" => hr, "speed" => spd, "elevation" => ele, "cadence" => cad, "distance_m" => dist, "lat" => lat, "lon" => lon
+    )?;
+    // stejný čas dvakrát (Garmin občas) = klíč by kolidoval
+    Ok(df.unique_stable(Some(&["t".to_string()]), UniqueKeepStrategy::First, None)?)
+}

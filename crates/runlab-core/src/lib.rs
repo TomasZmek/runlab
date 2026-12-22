@@ -2,6 +2,7 @@
 pub mod activities;
 pub mod audit;
 pub mod calendar;
+pub mod detail;
 pub mod auth;
 pub mod health;
 pub mod jobs;

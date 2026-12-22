@@ -49,3 +49,27 @@ def sleep(day: str): return {"dailySleepDTO": {"sleepTimeSeconds": random.randin
 def ready(day: str): return [{"score": random.randint(30, 95)}]
 @app.get("/wellness/body-battery")
 def bb(start: str, end: str | None = None): return [{"bodyBatteryValuesArray": [[1, random.randint(5, 25)], [2, random.randint(70, 100)]]}]
+
+
+@app.get("/activities/{aid}/splits")
+def splits(aid: int):
+    rnd = random.Random(aid)
+    return {"lapDTOs": [{"lapIndex": i + 1, "distance": 1000.0, "duration": 1000 / (sp := rnd.uniform(2.9, 3.5)),
+                         "averageSpeed": sp, "averageHR": rnd.randint(135, 160), "maxHR": rnd.randint(160, 175),
+                         "elevationGain": rnd.randint(0, 15)} for i in range(rnd.choice([6, 8, 10]))]}
+
+
+@app.get("/activities/{aid}/details")
+def details(aid: int):
+    rnd = random.Random(aid)
+    rows, dist, ele, hr = [], 0.0, 250.0, 110.0
+    for t in range(0, 3000, 5):
+        sp = max(2.0, min(4.2, 3.2 + rnd.uniform(-0.4, 0.4)))
+        dist += sp * 5
+        ele += rnd.uniform(-1.5, 1.5)
+        hr = max(100.0, min(185.0, hr + rnd.uniform(-2, 2.6) if t < 2400 else hr + rnd.uniform(-1, 3)))
+        rows.append({"metrics": [float(t), round(hr), round(sp, 2), round(ele, 1), dist, rnd.randint(165, 180)]})
+    return {"metricDescriptors": [{"metricsIndex": 0, "key": "sumDuration"}, {"metricsIndex": 1, "key": "directHeartRate"},
+                                  {"metricsIndex": 2, "key": "directSpeed"}, {"metricsIndex": 3, "key": "directElevation"},
+                                  {"metricsIndex": 4, "key": "sumDistance"}, {"metricsIndex": 5, "key": "directRunCadence"}],
+            "activityDetailMetrics": rows}

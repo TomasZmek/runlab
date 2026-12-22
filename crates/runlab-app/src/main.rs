@@ -75,7 +75,7 @@ fn activities_table(df: &DataFrame, limit: usize) -> String {
         .limit(limit as u32)
         .collect()
         .unwrap_or_default();
-    let (start, name, typ) = (col_str(&df, "start"), col_str(&df, "name"), col_str(&df, "type"));
+    let (id, start, name, typ) = (col_str(&df, "id"), col_str(&df, "start"), col_str(&df, "name"), col_str(&df, "type"));
     let (dist, dur, spd, hr, elev) = (
         col_f64(&df, "distance_m"),
         col_f64(&df, "duration_s"),
@@ -88,9 +88,10 @@ fn activities_table(df: &DataFrame, limit: usize) -> String {
     );
     for i in 0..df.height() {
         t += &format!(
-            "<tr><td>{}</td><td class=\"l\">{}</td><td class=\"l mut\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td class=\"l\"><a href=\"/aktivity/{}\">{}</a></td><td class=\"l mut\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             esc(start[i].get(..16).unwrap_or(&start[i])),
-            esc(&name[i]),
+            esc(&id[i]),
+            esc(if name[i].is_empty() { "(bez názvu)" } else { &name[i] }),
             esc(&typ[i]),
             num(dist[i].map(|d| d / 1000.0), 2),
             hms(dur[i]),
