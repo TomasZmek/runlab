@@ -87,6 +87,7 @@
   {#if d.past.length}
     <section class="card">
       <h2>Proběhlé závody</h2>
+      <div class="scroll">
       <table>
         <thead>
           <tr><th>Datum</th><th>Závod</th><th class="num">Vzdálenost</th><th class="num">Cíl</th><th class="num">Výsledek</th><th class="num">Tempo</th><th class="num">Proti cíli</th></tr>
@@ -109,6 +110,7 @@
           {/each}
         </tbody>
       </table>
+      </div>
       <p class="muted small">Výsledek je běh ze dne závodu s nejbližší vzdáleností (±15 %).</p>
     </section>
   {/if}
@@ -192,6 +194,9 @@
     align-items: baseline;
     margin: 0 4px var(--gap);
   }
+  .scroll {
+    overflow-x: auto;
+  }
   table {
     width: 100%;
     border-collapse: collapse;
@@ -202,6 +207,7 @@
   td {
     padding: 7px 8px;
     text-align: left;
+    white-space: nowrap;
   }
   thead th {
     font-weight: 500;

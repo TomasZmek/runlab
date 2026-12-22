@@ -124,9 +124,12 @@
 <style>
   .wrap {
     position: relative;
+    min-width: 0;
   }
   svg {
     display: block;
+    /* graf se smí zúžit pod počáteční šířku, jinak by roztáhl mřížku na telefonu */
+    max-width: 100%;
     cursor: crosshair;
   }
   .grid {
