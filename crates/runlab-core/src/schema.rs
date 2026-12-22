@@ -251,6 +251,38 @@ pub static PROFILE: Table = Table {
     ],
 };
 
+/// Měření složení těla (bioimpedance), jedno za den a zdroj. Hmotnosti v kg.
+pub static BODY_COMPOSITION: Table = Table {
+    name: "body_composition",
+    version: 1,
+    key: &["athlete_id", "id"],
+    columns: &[
+        t("id"),
+        i("athlete_id"),
+        t("source"),
+        t("date"),
+        f("weight_kg"),
+        f("height_cm"),
+        f("bmi"),
+        f("body_fat_pct"),
+        f("fat_mass_kg"),
+        f("lean_mass_kg"),
+        f("muscle_mass_kg"),
+        f("water_kg"),
+        f("protein_kg"),
+        f("minerals_kg"),
+        f("visceral_level"),
+        f("visceral_area_cm2"),
+        f("waist_cm"),
+        f("whr"),
+        f("bmr_kcal"),
+        f("tee_kcal"),
+        f("body_age"),
+        f("impedance"),
+        t("note"),
+    ],
+};
+
 pub static EXPENSES: Table = Table {
     name: "expenses",
     version: 1,
@@ -296,6 +328,7 @@ pub static TABLES: &[&Table] = &[
     &CALENDAR_BLOCKS,
     &PROFILE,
     &EXPENSES,
+    &BODY_COMPOSITION,
     &JOB_RUNS,
 ];
 

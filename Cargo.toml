@@ -15,6 +15,7 @@ runlab-mod-progress = { path = "modules/progress" }
 runlab-mod-readiness = { path = "modules/readiness" }
 runlab-mod-race-prep = { path = "modules/race-prep" }
 runlab-mod-costs = { path = "modules/costs" }
+runlab-mod-body = { path = "modules/body" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -34,6 +35,8 @@ form_urlencoded = "1"
 regex = "1"
 # text z PDF protokolu laktátového testu (#110)
 pdf-extract = "0.9"
+# předzpracování obrázku pro OCR (#112)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 polars = { version = "0.50", default-features = false, features = ["lazy", "parquet"] }
 
 # Argon2 je v debug buildu pomalé (testy přihlášení); optimalizujeme jen jeho crate.
