@@ -15,7 +15,9 @@
   const grouped = $derived(groups.map((g) => ({ ...g, items: nav.filter((i) => i.group === g.id) })));
 
   function active(item: NavItem) {
-    return !item.legacy && item.href === '/app' + route.path;
+    if (item.legacy) return false;
+    const here = '/app' + route.path;
+    return item.href === '/app/' ? here === '/app/' : here === item.href || here.startsWith(item.href + '/');
   }
 
   function go(e: MouseEvent) {

@@ -28,3 +28,60 @@ export type Overview = {
   recent: Activity[];
   cards: Card[];
 };
+
+// ---------- aktivity ----------
+
+export type ActivityItem = {
+  id: string;
+  name: string;
+  start: string;
+  date: string;
+  type: string;
+  group: string;
+  source: string;
+  distance_m: number | null;
+  duration_s: number | null;
+  avg_speed: number | null;
+  avg_hr: number | null;
+  elevation_m: number | null;
+};
+
+export type ActivityList = {
+  items: ActivityItem[];
+  page: number;
+  pages: number;
+  totals: { count: number; distance_m: number; duration_s: number; elevation_m: number };
+  groups: string[];
+};
+
+export type Lap = {
+  lap: number;
+  distance_m: number | null;
+  duration_s: number | null;
+  avg_speed: number | null;
+  avg_hr: number | null;
+  max_hr: number | null;
+  elevation_m: number | null;
+};
+
+export type Streams = {
+  t: number[];
+  distance_m: (number | null)[] | null;
+  hr: (number | null)[];
+  pace: (number | null)[];
+  elevation: (number | null)[];
+  cadence: (number | null)[];
+  lat: (number | null)[];
+  lon: (number | null)[];
+};
+
+export type MapInfo = { tiles: string; attribution: string; max_zoom: number };
+
+export type ActivityDetail = {
+  activity: Record<string, string | number | null> & { id: string; name: string; type: string; group: string; start: string };
+  plan: string | null;
+  laps: Lap[];
+  zones: { max_hr: number; max_hr_source: string; bounds: [number, number][]; seconds: number[] } | null;
+  streams: Streams | null;
+  modules: { 'activity-map'?: MapInfo } & Record<string, unknown>;
+};

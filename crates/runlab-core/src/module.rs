@@ -164,6 +164,12 @@ pub trait Module: Send + Sync + 'static {
         vec![]
     }
 
+    /// Data modulu k detailu aktivity ve webové aplikaci (`modules.<id>` v `GET /api/v1/aktivity/{id}`);
+    /// `None` = modul k aktivitě nic nemá. Volá se jen u zapnutého modulu.
+    fn activity_data(&self, _rt: &Runtime, _activity_id: &str) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Panely v detailu aktivity `/aktivity/{id}` (mapa, analýzy…); volá se jen u zapnutého modulu.
     /// HTML vkládá jádro tak, jak je: modul musí escapovat vše, co nepochází od něj.
     fn activity_panels(&self, _rt: &Runtime, _activity_id: &str) -> Vec<Widget> {

@@ -1,14 +1,27 @@
 <script lang="ts">
   import { loadMe, get, type Me, type NavItem } from './lib/api';
-  import { route } from './lib/router.svelte';
+  import { route, match } from './lib/router.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import Prehled from './routes/Prehled.svelte';
   import NotFound from './routes/NotFound.svelte';
+  import Aktivity from './routes/Aktivity.svelte';
+  import Aktivita from './routes/Aktivita.svelte';
+  import type { Component } from 'svelte';
 
   const ready = Promise.all([loadMe(), get<NavItem[]>('/api/v1/nav')]);
 
-  const pages: Record<string, typeof Prehled> = { '/': Prehled };
-  const Page = $derived(pages[route.path] ?? NotFound);
+  const pages: [string, Component<any>][] = [
+    ['/', Prehled],
+    ['/aktivity', Aktivity],
+    ['/aktivity/:id', Aktivita],
+  ];
+  const current = $derived.by((): { page: Component<any>; params: Record<string, string> } => {
+    for (const [pattern, page] of pages) {
+      const params = match(pattern, route.path);
+      if (params) return { page, params };
+    }
+    return { page: NotFound, params: {} };
+  });
 </script>
 
 {#await ready}
@@ -16,7 +29,11 @@
 {:then [me, nav]}
   <div class="shell">
     <aside><Sidebar me={me as Me} nav={nav as NavItem[]} /></aside>
-    <main><Page {me} /></main>
+    <main>
+      {#key current.page}
+        <current.page {me} params={current.params} />
+      {/key}
+    </main>
   </div>
 {:catch e}
   <div class="loading" role="alert">Aplikaci se nepodařilo načíst: {e.message}</div>
