@@ -32,6 +32,8 @@ fn modules() -> Result<Vec<Arc<dyn Module>>> {
     m.push(Arc::new(runlab_mod_garmin_bridge::GarminBridge::new()?));
     #[cfg(feature = "mod-activity-map")]
     m.push(Arc::new(runlab_mod_activity_map::ActivityMap::new()?));
+    #[cfg(feature = "mod-sheet")]
+    m.push(Arc::new(runlab_mod_sheet::Sheet));
     Ok(m)
 }
 

@@ -1,0 +1,54 @@
+{
+  "spreadsheetId": "syntetická-ukázka",
+  "valueRanges": [
+    {
+      "range": "'Tréninkový plán 2027'!A1:M30",
+      "values": [
+        ["Datum", "Týden", "Den", "Trénink - plán", "Trénink - skutečnost", "Ostatní aktivity", "Počet km", "RPE (1-10)", "Komentář/Poznámka/Pocity"],
+        ["28/12 - 3/1", "1", "Pondělí", "Volný běh 10km", "10 km, prům. 5:42", "", "10", "4", "v pohodě"],
+        ["", "", "Úterý", "", "", "", "", "", ""],
+        ["", "", "Středa", "Volný běh 8-10km + 8x100m rov. s mkl", "", "", "", "", ""],
+        ["", "", "Čtvrtek", "Posilování 45min", "", "", "", "", ""],
+        ["", "", "Pátek", "Novoroční long run 20,27km", "", "", "", "", ""],
+        ["", "", "Sobota", "p", "", "", "", "", ""],
+        ["", "", "Neděle", "R2km, prot., ABC 5min, 2x rov., intervaly: 6x1km (@5:45) s p-2min, V2km", "", "", "", "", ""],
+        ["", "", "Celkem km", "", "", "", "10", "", ""],
+        ["4/1 - 10/1", "2", "Pondělí", "Volný běh 10km", "", "", "", "", ""],
+        ["", "", "Středa", "Střídavý běh 70min: 10min volně - 10min tempo (@6:00)", "", "", "", "", ""]
+      ]
+    },
+    {
+      "range": "'Dotazník klienta'!A1:N20",
+      "values": [
+        ["Jméno a příjmení", "(nečte se)", "", "PB", "čas", "tempo", "", "Tréninková tempa", ""],
+        ["Zdravotní stav", "(nečte se)", "", "5 km", "24:30", "4:54", "", "T5", "4:50"],
+        ["", "", "", "10 km", "51:20", "5:08", "", "T10", "5:05"],
+        ["", "", "", "Půlmaraton", "1:55:00", "5:27", "", "Thalf", "5:35-5:40"],
+        ["", "", "", "", "", "", "", "Tmar", "5:55"],
+        ["", "", "Cíle spolupráce", "Půlmaraton pod 1:50"],
+        ["", "", "Týdenní rozvrh", "PO", "volno", "ÚT", "intervaly", "ST", "volný běh"]
+      ]
+    },
+    {
+      "range": "Poznámky!A1:C10",
+      "values": [
+        ["Typ", "Datum", "Poznámka"],
+        ["Půlmaraton Testov", "18.4.2027", "čas: 1:52:00"],
+        ["Dovolená", "1.-7.8.2027", "hory, jen volné běhy"],
+        ["Služební cesta", "3.3.2027 - 5.3.2027", ""]
+      ]
+    },
+    {
+      "range": "Platby!A1:I10",
+      "values": [
+        ["Rok", "Měsíc", "Měsíční plán", "Osobní trénink", "cena", "počet", "VÝŽIVA", "Celkem", "Placeno"],
+        ["2026", "Listopad", "1 500 Kč", "", "800 Kč", "1", "", "2 300 Kč", "✅"],
+        ["", "Prosinec", "1 500 Kč", "", "", "", "900 Kč", "2 400 Kč", ""]
+      ]
+    },
+    {
+      "range": "Info!A1:B3",
+      "values": [["RPE", "škála 1–10"]]
+    }
+  ]
+}

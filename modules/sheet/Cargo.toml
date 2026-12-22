@@ -1,0 +1,17 @@
+[package]
+name = "runlab-mod-sheet"
+description = "Modul: import Google tabulky od trenérky (plán, dotazník, poznámky, platby), data posílá n8n."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+polars.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
