@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-activity-map"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-costs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2457,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-garmin-bridge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-progress"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-race-prep"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-readiness"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-sheet"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
