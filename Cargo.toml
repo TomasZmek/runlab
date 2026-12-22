@@ -11,6 +11,7 @@ runlab-core = { path = "crates/runlab-core" }
 runlab-mod-garmin-bridge = { path = "modules/garmin-bridge" }
 runlab-mod-activity-map = { path = "modules/activity-map" }
 runlab-mod-sheet = { path = "modules/sheet" }
+runlab-mod-race-prep = { path = "modules/race-prep" }
 runlab-mod-costs = { path = "modules/costs" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

@@ -1,0 +1,12 @@
+[package]
+name = "runlab-mod-race-prep"
+description = "Modul: příprava na závody (odpočet, cílové tempo, objem a dlouhé běhy před závodem, výsledek vs. cíl)."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+polars.workspace = true

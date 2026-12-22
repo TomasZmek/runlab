@@ -34,6 +34,8 @@ fn modules() -> Result<Vec<Arc<dyn Module>>> {
     m.push(Arc::new(runlab_mod_activity_map::ActivityMap::new()?));
     #[cfg(feature = "mod-sheet")]
     m.push(Arc::new(runlab_mod_sheet::Sheet));
+    #[cfg(feature = "mod-race-prep")]
+    m.push(Arc::new(runlab_mod_race_prep::RacePrep));
     #[cfg(feature = "mod-costs")]
     m.push(Arc::new(runlab_mod_costs::Costs));
     Ok(m)

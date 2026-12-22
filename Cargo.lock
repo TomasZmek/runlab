@@ -2396,6 +2396,7 @@ dependencies = [
  "runlab-mod-activity-map",
  "runlab-mod-costs",
  "runlab-mod-garmin-bridge",
+ "runlab-mod-race-prep",
  "runlab-mod-sheet",
  "serde",
  "serde_json",
@@ -2463,6 +2464,17 @@ dependencies = [
  "runlab-core",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "runlab-mod-race-prep"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "runlab-core",
 ]
 
 [[package]]
