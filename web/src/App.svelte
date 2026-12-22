@@ -7,6 +7,7 @@
   import Aktivity from './routes/Aktivity.svelte';
   import Aktivita from './routes/Aktivita.svelte';
   import Kalendar from './routes/Kalendar.svelte';
+  import Zavody from './routes/Zavody.svelte';
   import Regenerace from './routes/m/Regenerace.svelte';
   import Vykonnost from './routes/m/Vykonnost.svelte';
   import Priprava from './routes/m/Priprava.svelte';
@@ -21,6 +22,7 @@
     ['/aktivity', Aktivity],
     ['/aktivity/:id', Aktivita],
     ['/kalendar', Kalendar],
+    ['/zavody', Zavody],
     ['/m/readiness', Regenerace],
     ['/m/progress', Vykonnost],
     ['/m/race-prep', Priprava],
