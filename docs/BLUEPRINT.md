@@ -219,7 +219,7 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 | `plan-parser` | PlanTransformer | – (deterministický parser zkratek) | později |
 | `plan-ai` | PlanTransformer | OpenAI / Anthropic / lokální model | později (dnes dělá n8n) |
 | `notion-mirror` | Mirror | Notion API | jen pokud bude Notion jako doplněk |
-| `race-prep` | View | – (races, plan, activities, profile) | fáze 3 |
+| `race-prep` | View | – (races, plan, activities, profile) | hotové (#23) |
 | `progress` | View | – (activities, profile, predikce) | fáze 3 |
 | `readiness` | View | – (health_daily, activities) | fáze 3 |
 | `costs` | View | – (expenses) | s modulem sheet |
