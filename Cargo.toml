@@ -11,6 +11,7 @@ runlab-core = { path = "crates/runlab-core" }
 runlab-mod-garmin-bridge = { path = "modules/garmin-bridge" }
 runlab-mod-activity-map = { path = "modules/activity-map" }
 runlab-mod-sheet = { path = "modules/sheet" }
+runlab-mod-progress = { path = "modules/progress" }
 runlab-mod-readiness = { path = "modules/readiness" }
 runlab-mod-race-prep = { path = "modules/race-prep" }
 runlab-mod-costs = { path = "modules/costs" }
