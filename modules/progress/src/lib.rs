@@ -7,7 +7,7 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
@@ -20,6 +20,7 @@ use runlab_core::{
     schema::{ACTIVITIES, PROFILE},
     web::{bars_svg_titled, col_f64, col_str, esc, hms},
 };
+use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const ID: &str = "progress";
@@ -198,6 +199,99 @@ fn predictions_table(h: &BTreeMap<String, Vec<(NaiveDate, String)>>, today: Naiv
     b + "</table>"
 }
 
+#[derive(Serialize)]
+pub struct Prediction {
+    pub label: &'static str,
+    pub now_s: Option<f64>,
+    /// Predikce před 3 měsíci.
+    pub then_s: Option<f64>,
+    /// Osobní rekord z dotazníku (text, jak ho trenérka zapsala).
+    pub pb: Option<String>,
+    /// Tempo od trenérky (text min/km).
+    pub coach_pace: Option<String>,
+    /// Historie predikce: (datum, sekundy).
+    pub history: Vec<(String, f64)>,
+}
+
+#[derive(Serialize)]
+pub struct Month {
+    pub month: String,
+    pub km: f64,
+    pub long_runs: usize,
+    pub longest_km: f64,
+    /// Průměrné tempo (s/km) běhů v aerobním pásmu tepu.
+    pub aerobic_pace: Option<f64>,
+}
+
+/// Data stránky pro webovou aplikaci (`GET /m/progress/data`).
+#[derive(Serialize)]
+pub struct Data {
+    pub predictions: Vec<Prediction>,
+    pub vo2max: Option<f64>,
+    pub vo2max_3m: Option<f64>,
+    /// VO2max z běhů za poslední rok: (datum, hodnota).
+    pub vo2_history: Vec<(String, f64)>,
+    pub aerobic_band: (f64, f64),
+    pub max_hr: f64,
+    pub long_km: f64,
+    pub months: Vec<Month>,
+}
+
+pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
+    let (runs, measured_max) = runs(rt)?;
+    let h = profile_history(rt);
+    let max_hr = latest(&h, "max_hr").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 100.0).unwrap_or(if measured_max > 100.0 {
+        measured_max
+    } else {
+        190.0
+    });
+    let ago = today - Duration::days(91);
+    let num = |s: &str| s.parse::<f64>().ok();
+    let predictions = DISTANCES
+        .iter()
+        .map(|(pred, pb, pace, label)| {
+            let hist = h.get(*pred).cloned().unwrap_or_default();
+            let pb_v = h.get(*pb).and_then(|v| v.last()).map(|(_, s)| s.clone()).unwrap_or_default();
+            let pb_time = pb_v.split("\"time\":").nth(1).map(|s| s.trim().trim_start_matches('"').split('"').next().unwrap_or("").to_string());
+            Prediction {
+                label,
+                now_s: hist.last().and_then(|(_, s)| num(s)),
+                then_s: hist.iter().rev().find(|(d, _)| *d <= ago).and_then(|(_, s)| num(s)),
+                pb: Some(pb_time.unwrap_or(pb_v)).filter(|s| !s.is_empty()),
+                coach_pace: latest(&h, pace).map(str::to_string),
+                history: hist.iter().filter_map(|(d, s)| Some((d.to_string(), num(s)?))).collect(),
+            }
+        })
+        .collect();
+    let year_ago = today - Duration::days(365);
+    let months = months_back(today, MONTHS);
+    let band = aerobic_band(max_hr);
+    let paces = pace_at_hr(&runs, &months, band);
+    let vol = monthly_volume(&runs, &months);
+    Ok(Data {
+        predictions,
+        vo2max: vo2_at(&runs, today),
+        vo2max_3m: vo2_at(&runs, ago),
+        vo2_history: runs.iter().filter(|r| r.date >= year_ago).filter_map(|r| Some((r.date.to_string(), r.vo2max?))).collect(),
+        aerobic_band: band,
+        max_hr,
+        long_km: LONG_KM,
+        months: months
+            .iter()
+            .zip(vol)
+            .zip(paces)
+            .map(|((m, (km, long_runs, longest_km)), aerobic_pace)| Month { month: m.clone(), km, long_runs, longest_km, aerobic_pace })
+            .collect(),
+    })
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Response {
+    match data(&rt, Local::now().date_naive()) {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
 async fn page(State(rt): State<Arc<Runtime>>) -> Response {
     let (runs, measured_max) = match runs(&rt) {
         Ok(r) => r,
@@ -289,7 +383,7 @@ impl Module for Progress {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page)).with_state(rt))
+        Some(Router::new().route("/", get(page)).route("/data", get(data_route)).with_state(rt))
     }
 
     fn cards(&self, rt: &Runtime) -> Vec<Card> {
@@ -413,7 +507,13 @@ mod tests {
         let (r, _) = runs(&rt).unwrap();
         assert_eq!(r.len(), 1, "kolo se nepočítá");
         let w = Progress.widgets(&rt);
+        let d = data(&rt, today).unwrap();
         let _ = std::fs::remove_dir_all(dir);
+        let half = &d.predictions[2];
+        assert_eq!((half.label, half.now_s, half.then_s), ("půlmaraton", Some(6800.0), Some(7000.0)));
+        assert_eq!(half.pb.as_deref(), Some("1:52:10"));
+        assert_eq!(d.vo2max, Some(51.0));
+        assert_eq!(d.months.len(), MONTHS);
         assert!(w[0].html.contains("VO2max <b>51</b>") && w[0].html.contains("1:53:20"));
     }
 }

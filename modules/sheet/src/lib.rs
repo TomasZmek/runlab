@@ -377,6 +377,11 @@ async fn import_route(State(rt): State<Arc<Runtime>>, body: Result<Json<Body>, a
     }
 }
 
+/// Poslední import pro webovou aplikaci (`GET /m/sheet/data`); `null`, když ještě žádný nebyl.
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Json<Option<Report>> {
+    Json(std::fs::read(report_path(&rt)).ok().and_then(|v| serde_json::from_slice::<Report>(&v).ok()))
+}
+
 async fn page(State(rt): State<Arc<Runtime>>) -> Html<String> {
     let mut b = String::from("<h2>Tabulka trenérky</h2>");
     match std::fs::read(report_path(&rt)).ok().and_then(|v| serde_json::from_slice::<Report>(&v).ok()) {
@@ -411,6 +416,7 @@ impl Module for Sheet {
             Router::new()
                 .route("/", get(page))
                 .route("/import", post(import_route))
+                .route("/data", get(data_route))
                 .layer(DefaultBodyLimit::max(MAX_BODY))
                 .with_state(rt),
         )

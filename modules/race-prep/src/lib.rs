@@ -8,7 +8,7 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
@@ -279,6 +279,105 @@ fn past_table(past: &[&Race], all_runs: &[Run]) -> String {
     b + "</table>"
 }
 
+#[derive(serde::Serialize)]
+pub struct UpcomingData {
+    pub id: String,
+    pub name: String,
+    pub date: String,
+    pub days: i64,
+    pub countdown: String,
+    pub distance_m: Option<f64>,
+    pub goal_s: Option<f64>,
+    /// Cílové tempo (s/km) z cílového času.
+    pub goal_pace: Option<f64>,
+    /// Tempo z dotazníku trenérky (text min/km).
+    pub coach_pace: Option<String>,
+    pub note: String,
+    /// Km po týdnech (pondělí, km) za posledních `WEEKS` týdnů.
+    pub weeks: Vec<(String, f64)>,
+    pub runs: usize,
+    pub longest_km: Option<f64>,
+    pub longest_date: Option<String>,
+    pub longest_name: Option<String>,
+    pub plan_left: usize,
+}
+
+#[derive(serde::Serialize)]
+pub struct PastData {
+    pub id: String,
+    pub name: String,
+    pub date: String,
+    pub distance_m: Option<f64>,
+    pub goal_s: Option<f64>,
+    pub result_s: Option<f64>,
+    /// Tempo výsledku (s/km).
+    pub pace: Option<f64>,
+}
+
+/// Data stránky pro webovou aplikaci (`GET /m/race-prep/data`).
+#[derive(serde::Serialize)]
+pub struct Data {
+    pub upcoming: Vec<UpcomingData>,
+    pub past: Vec<PastData>,
+    pub goals: Option<String>,
+    pub weeks_window: i64,
+}
+
+pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
+    let (all, all_runs) = (races(rt)?, runs(rt)?);
+    let prof = profile(rt);
+    let upcoming = all
+        .iter()
+        .filter(|r| r.date >= today)
+        .map(|r| {
+            let p = prep(&all_runs, today.min(r.date));
+            UpcomingData {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                date: r.date.to_string(),
+                days: (r.date - today).num_days(),
+                countdown: countdown((r.date - today).num_days()),
+                distance_m: r.distance_m,
+                goal_s: r.goal_s,
+                goal_pace: goal_pace(r),
+                coach_pace: r.distance_m.and_then(sheet_pace_key).and_then(|k| prof.get(k)).cloned(),
+                note: r.note.clone(),
+                weeks: p.weeks.iter().map(|(d, k)| (d.to_string(), (k * 10.0).round() / 10.0)).collect(),
+                runs: p.count,
+                longest_km: p.longest.as_ref().map(|l| l.distance_m / 1000.0),
+                longest_date: p.longest.as_ref().map(|l| l.date.to_string()),
+                longest_name: p.longest.as_ref().map(|l| l.name.clone()),
+                plan_left: plan_left(rt, today, r.date),
+            }
+        })
+        .collect();
+    let past = all
+        .iter()
+        .filter(|r| r.date < today)
+        .rev()
+        .map(|r| {
+            let res = race_result(r, &all_runs);
+            PastData {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                date: r.date.to_string(),
+                distance_m: r.distance_m,
+                goal_s: r.goal_s,
+                result_s: res.and_then(|x| x.duration_s),
+                pace: res.and_then(|x| Some(x.duration_s? / (x.distance_m / 1000.0))),
+            }
+        })
+        .collect();
+    Ok(Data { upcoming, past, goals: prof.get("goals").filter(|g| !g.is_empty()).cloned(), weeks_window: WEEKS })
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Response {
+    match data(&rt, Local::now().date_naive()) {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
 async fn page(State(rt): State<Arc<Runtime>>) -> Response {
     let (all, all_runs) = match (races(&rt), runs(&rt)) {
         (Ok(a), Ok(r)) => (a, r),
@@ -314,7 +413,7 @@ impl Module for RacePrep {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page)).with_state(rt))
+        Some(Router::new().route("/", get(page)).route("/data", get(data_route)).with_state(rt))
     }
 
     fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
@@ -426,7 +525,14 @@ mod tests {
         assert_eq!(profile(&rt)["pace_thalf"], "5:30", "platí nejnovější hodnota");
         assert_eq!(runs(&rt).unwrap().len(), 1, "kolo se nepočítá");
         let w = RacePrep.widgets(&rt);
+        let d = data(&rt, NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
         assert!(w[0].html.contains("Půlmaraton") && w[0].html.contains("5:13"));
+        let u = &d.upcoming[0];
+        assert_eq!((u.name.as_str(), u.weeks.len(), u.runs), ("Půlmaraton", WEEKS as usize, 1));
+        assert_eq!(u.longest_km, Some(12.0));
+        assert_eq!(u.coach_pace.as_deref(), Some("5:30"));
+        assert!((u.goal_pace.unwrap() - 312.84).abs() < 0.1);
+        assert!(d.past.is_empty());
     }
 }

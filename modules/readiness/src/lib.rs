@@ -9,7 +9,7 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
@@ -23,6 +23,7 @@ use runlab_core::{
     schema::{ACTIVITIES, HEALTH_DAILY, PLAN_ENTRIES, PROFILE},
     web::{bars_svg_titled, col_f64, col_str, esc},
 };
+use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const ID: &str = "readiness";
@@ -203,6 +204,96 @@ fn row(name: &str, (week, base): (Option<f64>, Option<f64>), unit: &str, dec: us
     format!("<tr><td class=\"l\">{name}</td><td>{}</td><td>{}</td><td>{trend}</td></tr>", f(week), f(base))
 }
 
+#[derive(Serialize)]
+pub struct Metric {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub week: Option<f64>,
+    pub base: Option<f64>,
+    pub higher_better: bool,
+}
+
+#[derive(Serialize)]
+pub struct DayData {
+    pub date: String,
+    pub load: f64,
+    pub acwr: Option<f64>,
+    pub hrv: Option<f64>,
+    pub rhr: Option<f64>,
+    pub body_battery: Option<f64>,
+    pub sleep_h: Option<f64>,
+}
+
+/// Data stránky pro webovou aplikaci (`GET /m/readiness/data`).
+#[derive(Serialize)]
+pub struct Data {
+    pub acwr: Option<f64>,
+    pub acwr_label: Option<&'static str>,
+    /// `ok`, `warn`, `bad`, `muted`.
+    pub tone: &'static str,
+    pub acute: f64,
+    pub chronic: f64,
+    pub advice: Option<&'static str>,
+    pub plan_today: Vec<String>,
+    pub plan_tomorrow: Vec<String>,
+    pub metrics: Vec<Metric>,
+    pub days: Vec<DayData>,
+    pub rest_hr: f64,
+    pub max_hr: f64,
+}
+
+pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
+    let s = status(rt, today)?;
+    let tone = match s.acwr {
+        None => "muted",
+        Some(v) if v < 0.8 => "muted",
+        Some(v) if v <= 1.3 => "ok",
+        Some(v) if v <= 1.5 => "warn",
+        Some(_) => "bad",
+    };
+    let m = |key, label, unit, (week, base): (Option<f64>, Option<f64>), higher_better| Metric { key, label, unit, week, base, higher_better };
+    let series = |k: &str, d: &NaiveDate| s.health.get(k).and_then(|m| m.get(d).copied());
+    let days = (0..DAYS)
+        .rev()
+        .map(|i| today - Duration::days(i))
+        .map(|d| DayData {
+            date: d.to_string(),
+            load: s.load.get(&d).copied().unwrap_or(0.0).round(),
+            acwr: acwr(&s.load, d).map(|v| (v * 100.0).round() / 100.0),
+            hrv: series("hrv_avg", &d),
+            rhr: series("rhr", &d),
+            body_battery: series("bb_max", &d),
+            sleep_h: series("sleep_s", &d).map(|v| (v / 360.0).round() / 10.0),
+        })
+        .collect();
+    Ok(Data {
+        acwr: s.acwr,
+        acwr_label: s.acwr.map(|v| acwr_label(v).0),
+        tone,
+        acute: s.acute,
+        chronic: s.chronic,
+        advice: advice(&s),
+        plan_today: plan_text(rt, today),
+        plan_tomorrow: plan_text(rt, today + Duration::days(1)),
+        metrics: vec![
+            m("hrv", "HRV", "ms", s.hrv, true),
+            m("rhr", "Klidový tep", "tepů/min", s.rhr, false),
+            m("sleep", "Spánek", "h", s.sleep_h, true),
+        ],
+        days,
+        rest_hr: s.rest,
+        max_hr: s.max,
+    })
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Response {
+    match data(&rt, Local::now().date_naive()) {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
 async fn page(State(rt): State<Arc<Runtime>>) -> Response {
     let today = Local::now().date_naive();
     let s = match status(&rt, today) {
@@ -269,7 +360,7 @@ impl Module for Readiness {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page)).with_state(rt))
+        Some(Router::new().route("/", get(page)).route("/data", get(data_route)).with_state(rt))
     }
 
     fn cards(&self, rt: &Runtime) -> Vec<Card> {
@@ -389,7 +480,11 @@ mod tests {
             )
             .unwrap();
         let s = status(&rt, today).unwrap();
+        let d = data(&rt, today).unwrap();
         let _ = std::fs::remove_dir_all(dir);
+        assert_eq!((d.tone, d.days.len()), ("ok", DAYS as usize));
+        assert_eq!(d.days.last().unwrap().date, today.to_string());
+        assert_eq!(d.metrics[0].week, Some(40.0));
         assert_eq!(s.rest, 50.0);
         assert_eq!(s.max, 185.0, "nejvyšší naměřený, profil chybí");
         assert!((s.acwr.unwrap() - 1.0).abs() < 1e-9, "stejná zátěž každý den");
