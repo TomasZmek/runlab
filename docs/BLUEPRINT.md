@@ -221,7 +221,7 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 | `notion-mirror` | Mirror | Notion API | jen pokud bude Notion jako doplněk |
 | `race-prep` | View | – (races, plan, activities, profile) | fáze 3 |
 | `progress` | View | – (activities, profile, predikce) | fáze 3 |
-| `readiness` | View | – (health_daily, activities) | fáze 3 |
+| `readiness` | View | – (health_daily, activities, plan) | hotové (#25) |
 | `costs` | View | – (expenses) | s modulem sheet |
 | `garmin-official` | ActivitySource, HealthSource, WorkoutTarget | oficiální Garmin API | jen pokud bude dostupné |
 | `auth-oidc` | přihlášení přes externího poskytovatele | Authelia / Authentik / jiné OIDC | volitelně |

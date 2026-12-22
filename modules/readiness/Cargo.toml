@@ -1,0 +1,12 @@
+[package]
+name = "runlab-mod-readiness"
+description = "Modul: zátěž a regenerace (akutní a chronická zátěž, HRV, klidový tep, spánek, body battery vs. plán)."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+polars.workspace = true
