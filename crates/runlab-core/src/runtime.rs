@@ -203,6 +203,7 @@ impl Runtime {
         let mut nav: Nav = vec![
             ("Přehled".into(), "/".into()),
             ("Aktivity".into(), "/activities".into()),
+            ("Kalendář".into(), "/kalendar".into()),
             ("Plán".into(), "/plan".into()),
             ("Závody".into(), "/zavody".into()),
         ];
@@ -245,7 +246,8 @@ impl Runtime {
             .route("/joby", get(jobs_page))
             .route("/joby/{module}/{job}/spustit", post(run_job_now))
             .with_state(self.clone())
-            .merge(crate::manual::router(self.clone()));
+            .merge(crate::manual::router(self.clone()))
+            .merge(crate::calendar::router(self.clone()));
         for m in &self.modules {
             if let Some(mr) = m.router(self.clone()) {
                 let id = m.manifest().id;

@@ -109,7 +109,7 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
         _ if path.starts_with("/uzivatele") || path == "/audit" => p("users:manage"),
         _ if path.starts_with("/tokeny") => p("tokens:manage"),
         _ if path.starts_with("/aktivity") => p(if read { "activities:read" } else { "activities:write" }),
-        _ if path == "/plan" || path.starts_with("/plan/") || path.starts_with("/zavody") => {
+        _ if path == "/plan" || path.starts_with("/plan/") || path.starts_with("/zavody") || path.starts_with("/kalendar") => {
             p(if read { "plan:read" } else { "plan:write" })
         }
         _ if path.starts_with("/m/") => {
@@ -1486,6 +1486,8 @@ mod tests {
         assert_eq!(g("/plan").as_deref(), Some("plan:read"));
         assert_eq!(po("/plan/manual:1").as_deref(), Some("plan:write"));
         assert_eq!(po("/zavody").as_deref(), Some("plan:write"));
+        assert_eq!(g("/kalendar").as_deref(), Some("plan:read"));
+        assert_eq!(po("/kalendar/blokace").as_deref(), Some("plan:write"));
         assert_eq!(g("/planovac").as_deref(), None, "jen /plan a /plan/…");
         // trenérka smí plán, ne aktivity; divák jen číst
         assert!(Role::Coach.allows("plan:write") && !Role::Coach.allows("activities:write"));

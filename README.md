@@ -94,6 +94,7 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET/POST /aktivity/nova` | ruční zápis aktivity (`source = manual`), seznam ručních s mazáním |
 | `GET/POST /plan`, `/plan/{id}` | plán: nadcházející a posledních 8 týdnů, přidání, stav / RPE / pocity / vazba na aktivitu |
 | `GET/POST /zavody` | závody: datum, vzdálenost, cílový čas, odpočet dní |
+| `GET /kalendar?mesic=RRRR-MM`, `POST /kalendar/blokace` | kalendář plán vs. skutečnost po týdnech, automatické párování aktivit s plánem, blokace (dovolená, služebka, nemoc) |
 | `POST /sync` | spustí hned všechny joby zapnutých modulů |
 | `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
 | `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
