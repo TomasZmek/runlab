@@ -222,7 +222,7 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 | `race-prep` | View | – (races, plan, activities, profile) | fáze 3 |
 | `progress` | View | – (activities, profile, predikce) | fáze 3 |
 | `readiness` | View | – (health_daily, activities) | fáze 3 |
-| `costs` | View | – (expenses) | s modulem sheet |
+| `costs` | View | – (expenses; ruční výdaje se zdrojem `costs`) | hotové (#26) |
 | `garmin-official` | ActivitySource, HealthSource, WorkoutTarget | oficiální Garmin API | jen pokud bude dostupné |
 | `auth-oidc` | přihlášení přes externího poskytovatele | Authelia / Authentik / jiné OIDC | volitelně |
 

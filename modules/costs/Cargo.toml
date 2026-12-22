@@ -1,0 +1,13 @@
+[package]
+name = "runlab-mod-costs"
+description = "Modul: náklady na trénink po měsících a za rok z tabulky expenses, ruční zápis vybavení a startovného."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+polars.workspace = true
+serde.workspace = true
