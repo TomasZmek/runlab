@@ -16,6 +16,7 @@ hodinky ⇄ Garmin Connect ⇄ garmin-connect (Python most) ⇄ core (Rust) ⇄ 
 | `services/garmin-bridge/` | Python 3.12, standardní knihovna, `garminconnect` 0.3.22 | jediný přístup ke Garminu pro runlab i n8n: čtení, zápis běžeckých tréninků a kalendáře |
 | `crates/runlab-core/` | Rust 2021, axum 0.8, Polars 0.50 | jádro: úložiště, web shell (nezná žádný modul) |
 | `crates/runlab-app/` | Rust 2021, tokio | spustitelná aplikace: jádro + moduly, stránky |
+| `web/` | TypeScript, Svelte 5, Vite | nová webová aplikace pod `/app` nad JSON API jádra (#75); postupně nahrazuje HTML stránky skládané serverem |
 | `modules/garmin-bridge/` | Rust, reqwest (rustls) | modul: aktivity a zdraví z Garmin mostu |
 
 Most nemá žádnou logiku ani úložiště, jen hlídá vstupy a nepouští ven chyby Garminu (mohou obsahovat
@@ -114,8 +115,27 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /audit` | audit (jen správce) |
 | `POST /login/kod`, `POST /ucet/2fa` | druhý faktor (TOTP) |
 | `GET /health` | `ok` (veřejné, pro healthcheck) |
+| `GET /app/…` | nová webová aplikace (sestavený `web/`); neznámá cesta bez přípony vrací `index.html` |
+| `GET /api/v1/me` | JSON: přihlášený uživatel, role, CSRF token pro zápisy, co smí (synchronizace, uživatelé, tokeny) |
+| `GET /api/v1/nav` | JSON: menu podle zapnutých modulů a oprávnění, skupiny `trenink` / `analyza` / `sprava`; `legacy` = stránka je zatím jen v klasické verzi |
 
-Stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují.
+Klasické stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují. Nová aplikace (`/app`)
+je za stejným přihlášením: relace z cookie, zápisy z ní nesou hlavičku `X-CSRF-Token`.
+
+### Webová aplikace (`web/`)
+
+Svelte 5 + Vite + TypeScript, bez serverového renderování: build je statický adresář, který servíruje jádro
+(`RUNLAB_WEB`). V Docker obrazu se staví v samostatné fázi, na NASu Node není potřeba. Vývoj:
+
+```
+cd web && npm ci
+npm run dev          # http://localhost:5173/app/, API a přihlášení jdou na runlab (RUNLAB_URL, výchozí 127.0.0.1:8080)
+npm run check        # typy a Svelte kontroly
+npm run build        # web/dist, odkud ho runlab servíruje (cargo run v kořeni repozitáře)
+```
+
+Design tokeny (barvy, mezery, písmo, světlý a tmavý režim) jsou v `web/src/app.css`. Písma Inter a Space Grotesk
+jsou součástí buildu, aplikace nic nestahuje z cizích serverů.
 
 ## Přístup
 
@@ -157,6 +177,7 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 | `MAP_TILE_URL` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | adresa dlaždic OSM, např. vlastní dlaždicový server |
 | `GARMIN_API_KEY` | (povinné) | sdílený klíč mostu, aspoň 32 znaků, v `.env` |
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
+| `RUNLAB_WEB` | `web/dist` (v kontejneru `/usr/share/runlab/web`) | sestavená webová aplikace servírovaná pod `/app` |
 | `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu (lze změnit i na stránce Moduly) |
 | `GARMINTOKENS` | `/data/tokens` | složka s Garmin tokenem (most) |
 
@@ -202,7 +223,8 @@ Nový balíček na ghcr.io je soukromý: po prvním vydání ho v GitHubu přepn
 ## CI
 
 `.github/workflows/test.yml` pouští na každý push testy mostu (`python -m unittest` v `services/garmin-bridge/`)
-a `cargo test` + `cargo clippy` celého workspace, kontroly modularity a u PR zkušební sestavení obou obrazů.
+a `cargo test` + `cargo clippy` celého workspace, kontroly modularity, kontrolu a build webové aplikace
+(`npm run check`, `npm run build` ve `web/`) a u PR zkušební sestavení obou obrazů.
 `.github/workflows/docker.yml` publikuje obrazy při vydání (viz výše).
 
 ## Stav
