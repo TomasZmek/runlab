@@ -84,8 +84,14 @@ pub fn smooth(t: &[Option<f64>], y: &[Option<f64>], secs: f64) -> Vec<Option<f64
     out
 }
 
-/// Spojnicový graf jako SVG. `invert` = menší hodnota nahoře (tempo).
+/// Spojnicový graf jako SVG, osa x ve metrech (popisek vpravo dole v km). `invert` = menší hodnota nahoře (tempo).
 pub fn line_svg(x: &[f64], y: &[Option<f64>], title: &str, fmt: impl Fn(f64) -> String, invert: bool) -> String {
+    let end = x.iter().zip(y).rev().find(|(_, v)| v.is_some()).map(|(a, _)| *a).unwrap_or(0.0);
+    line_svg_axis(x, y, title, fmt, invert, &format!("{:.1} km", end / 1000.0))
+}
+
+/// Spojnicový graf s vlastním popiskem konce osy x (např. datum posledního bodu).
+pub fn line_svg_axis(x: &[f64], y: &[Option<f64>], title: &str, fmt: impl Fn(f64) -> String, invert: bool, x_label: &str) -> String {
     let pts: Vec<(f64, f64)> = x.iter().zip(y).filter_map(|(a, b)| b.map(|b| (*a, b))).collect();
     if pts.len() < 2 {
         return String::new();
@@ -117,7 +123,7 @@ pub fn line_svg(x: &[f64], y: &[Option<f64>], title: &str, fmt: impl Fn(f64) -> 
          <line x1=\"0\" y1=\"{h}\" x2=\"{w}\" y2=\"{h}\" stroke=\"#ccc\"/>\
          <text x=\"-6\" y=\"8\" font-size=\"12\" text-anchor=\"end\">{}</text>\
          <text x=\"-6\" y=\"{h}\" font-size=\"12\" text-anchor=\"end\">{}</text>\
-         <text x=\"{w}\" y=\"{}\" font-size=\"12\" text-anchor=\"end\" fill=\"#888\">{:.1} km</text></svg>",
+         <text x=\"{w}\" y=\"{}\" font-size=\"12\" text-anchor=\"end\" fill=\"#888\">{}</text></svg>",
         esc(title),
         w + 70.0,
         h + 30.0,
@@ -125,7 +131,7 @@ pub fn line_svg(x: &[f64], y: &[Option<f64>], title: &str, fmt: impl Fn(f64) -> 
         esc(&fmt(top)),
         esc(&fmt(bottom)),
         h + 18.0,
-        x1 / 1000.0
+        esc(x_label)
     )
 }
 
@@ -282,6 +288,9 @@ mod tests {
     fn graf() {
         let svg = line_svg(&[0.0, 1000.0, 2000.0], &[Some(300.0), None, Some(280.0)], "Tempo", |p| hms(Some(p)), true);
         assert!(svg.contains("<polyline") && svg.contains("4:40") && svg.contains("5:00"));
+        assert!(svg.contains(">2.0 km<"));
+        let svg = line_svg_axis(&[0.0, 1.0], &[Some(1.0), Some(2.0)], "HRV", |v| v.to_string(), false, "1. 12. – 22. 12.");
+        assert!(svg.contains(">1. 12. – 22. 12.<") && !svg.contains(" km<"));
         assert!(line_svg(&[0.0], &[Some(1.0)], "x", |v| v.to_string(), false).is_empty());
     }
 
