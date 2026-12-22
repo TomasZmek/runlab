@@ -2452,6 +2452,7 @@ dependencies = [
  "polars",
  "runlab-core",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2490,6 +2491,8 @@ dependencies = [
  "chrono",
  "polars",
  "runlab-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ use anyhow::{bail, Result};
 use axum::{
     extract::{Path as UrlPath, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Json, Redirect, Response},
     routing::{get, post},
     Form, Router,
 };
@@ -288,6 +288,120 @@ fn err_page(rt: &Runtime, msg: &str) -> Response {
         .into_response()
 }
 
+#[derive(serde::Serialize)]
+pub struct CategoryRow {
+    pub key: String,
+    pub label: String,
+    pub months: [f64; 12],
+    pub total: f64,
+}
+
+#[derive(serde::Serialize)]
+pub struct OwnExpense {
+    pub id: String,
+    pub date: String,
+    pub category: String,
+    pub label: String,
+    pub amount: f64,
+    pub note: String,
+}
+
+/// Data stránky pro webovou aplikaci (`GET /m/costs/data?rok=`).
+#[derive(serde::Serialize)]
+pub struct Data {
+    pub year: i32,
+    pub years: Vec<i32>,
+    pub total: f64,
+    pub prev_total: f64,
+    pub unpaid: f64,
+    pub other_currency: usize,
+    pub months: [f64; 12],
+    pub categories: Vec<CategoryRow>,
+    pub own: Vec<OwnExpense>,
+    pub manual_categories: Vec<(&'static str, String)>,
+    pub can_write: bool,
+}
+
+pub fn data(ex: &[Expense], year: Option<i32>, this_year: i32) -> Data {
+    let mut years: BTreeSet<i32> = ex.iter().map(|e| e.date.year()).collect();
+    years.insert(this_year);
+    let year = year.filter(|y| years.contains(y)).unwrap_or(this_year);
+    let s = summary(ex, year);
+    Data {
+        year,
+        years: years.into_iter().collect(),
+        total: s.total,
+        prev_total: summary(ex, year - 1).total,
+        unpaid: s.unpaid,
+        other_currency: s.other_currency,
+        months: month_totals(&s),
+        categories: s
+            .by_cat
+            .iter()
+            .map(|(k, m)| CategoryRow { key: k.clone(), label: label(k), months: *m, total: m.iter().sum() })
+            .collect(),
+        own: ex
+            .iter()
+            .filter(|e| e.source == ID && e.date.year() == year)
+            .rev()
+            .map(|e| OwnExpense {
+                id: e.id.clone(),
+                date: e.date.to_string(),
+                category: e.category.clone(),
+                label: label(&e.category),
+                amount: e.amount,
+                note: e.note.clone(),
+            })
+            .collect(),
+        manual_categories: MANUAL_CATEGORIES.iter().map(|c| (*c, label(c))).collect(),
+        can_write: runlab_core::auth::may("costs:write"),
+    }
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>, Query(q): Query<YearQuery>) -> Response {
+    match load(&rt) {
+        Ok(ex) => Json(data(&ex, q.rok, Local::now().year())).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+fn json_err(msg: String) -> Response {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))).into_response()
+}
+
+/// Zápis výdaje z webové aplikace (JSON se stejnými poli jako formulář).
+async fn data_create(State(rt): State<Arc<Runtime>>, Json(v): Json<serde_json::Value>) -> Response {
+    let f: BTreeMap<String, String> = v
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })))
+                .collect()
+        })
+        .unwrap_or_default();
+    let nonce = format!("{:x}", Local::now().timestamp_nanos_opt().unwrap_or_default());
+    match manual_row(&f, &nonce).and_then(|row| rt.store.upsert(&EXPENSES, row)) {
+        Ok(_) => {
+            audit("costs-create", f.get("category").map(String::as_str).unwrap_or(""));
+            StatusCode::CREATED.into_response()
+        }
+        Err(e) => json_err(e.to_string()),
+    }
+}
+
+async fn data_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
+    if !id.starts_with(&format!("{ID}:")) {
+        return json_err("Smazat jde jen ručně zapsaný výdaj.".into());
+    }
+    match rt.store.delete_ids(&EXPENSES, std::slice::from_ref(&id)) {
+        Ok(_) => {
+            audit("costs-delete", &id);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
 async fn create(State(rt): State<Arc<Runtime>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
     let nonce = format!("{:x}", Local::now().timestamp_nanos_opt().unwrap_or_default());
     let row = match manual_row(&f, &nonce) {
@@ -323,7 +437,14 @@ impl Module for Costs {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page).post(create)).route("/{id}/smazat", post(delete)).with_state(rt))
+        Some(
+            Router::new()
+                .route("/", get(page).post(create))
+                .route("/{id}/smazat", post(delete))
+                .route("/data", get(data_route).post(data_create))
+                .route("/data/{id}", axum::routing::delete(data_delete))
+                .with_state(rt),
+        )
     }
 
     fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
@@ -409,6 +530,11 @@ mod tests {
         assert_eq!(s.by_cat["plan"][1], 1500.0);
         assert_eq!(month_totals(&s)[1], 3050.0);
         assert_eq!(summary(&ex, 2025).total, 1400.0);
+        let d = data(&ex, Some(2026), 2027);
+        assert_eq!((d.year, d.years.clone(), d.total, d.prev_total), (2026, vec![2025, 2026, 2027], 4550.0, 1400.0));
+        assert_eq!(d.own.len(), 2, "ručně zapsané výdaje roku");
+        assert_eq!(d.categories.iter().find(|c| c.key == "plan").map(|c| c.total), Some(3000.0));
+        assert_eq!(data(&ex, Some(1990), 2027).year, 2027, "neznámý rok = letošní");
 
         let w = Costs.widgets(&rt);
         let _ = std::fs::remove_dir_all(dir);
