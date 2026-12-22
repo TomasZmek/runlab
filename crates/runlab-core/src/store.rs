@@ -1,6 +1,9 @@
 //! Úložiště: jeden Parquet soubor na kanonickou tabulku, atomický zápis, upsert podle klíče.
 //! Verze schémat jsou v `_meta.json`; `Store::open` při startu spustí chybějící migrace.
-use crate::{migrate, schema::Table};
+use crate::{
+    migrate,
+    schema::{Table, ACTIVITY_STREAMS},
+};
 use anyhow::{bail, Context, Result};
 use polars::prelude::*;
 use std::{
@@ -87,6 +90,34 @@ impl Store {
             write_file(&self.path(table), kept)?;
         }
         Ok(removed)
+    }
+
+    /// Soubor časové řady aktivity; id se převede na bezpečné jméno souboru.
+    pub fn stream_path(&self, activity_id: &str) -> PathBuf {
+        let safe: String =
+            activity_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        self.dir.join(ACTIVITY_STREAMS.name).join(format!("{safe}.parquet"))
+    }
+
+    pub fn has_stream(&self, activity_id: &str) -> bool {
+        self.stream_path(activity_id).exists()
+    }
+
+    /// Zapíše (přepíše) časovou řadu aktivity. Prázdná řada značí „staženo, Garmin nic nedal“.
+    pub fn write_stream(&self, activity_id: &str, df: DataFrame) -> Result<()> {
+        let df = conform(&ACTIVITY_STREAMS, df)?;
+        let ok = df.column("activity_id")?.str()?.into_iter().all(|v| v == Some(activity_id));
+        if !ok {
+            bail!("časová řada patří jiné aktivitě");
+        }
+        let path = self.stream_path(activity_id);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        write_file(&path, df)?;
+        Ok(())
+    }
+
+    pub fn read_stream(&self, activity_id: &str) -> Result<Option<DataFrame>> {
+        read_file(&self.stream_path(activity_id))
     }
 
     pub(crate) fn meta_path(&self) -> PathBuf {

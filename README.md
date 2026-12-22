@@ -91,6 +91,7 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /` | přehled: týdenní objem (SVG sloupce), měsíce, zdraví a regenerace, poslední aktivity |
 | `GET /activities` | posledních 300 aktivit |
 | `GET /api/volume?period=week\|month` | JSON: období, km, hodiny, počet běhů |
+| `GET /aktivity/{id}` | detail aktivity: souhrn, kola, čas v tepových zónách, grafy tempa (průměr 30 s), tepu a výšky |
 | `GET/POST /aktivity/nova` | ruční zápis aktivity (`source = manual`), seznam ručních s mazáním |
 | `GET/POST /plan`, `/plan/{id}` | plán: nadcházející a posledních 8 týdnů, přidání, stav / RPE / pocity / vazba na aktivitu |
 | `GET/POST /zavody` | závody: datum, vzdálenost, cílový čas, odpočet dní |

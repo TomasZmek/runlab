@@ -213,7 +213,7 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 
 | Modul | Schopnosti | Externí závislost | Stav |
 |---|---|---|---|
-| `garmin-bridge` | ActivitySource, HealthSource, WorkoutTarget | Python most `garmin-connect` | aktivity a zdraví hotové (#10), zápis tréninků později |
+| `garmin-bridge` | ActivitySource, HealthSource, WorkoutTarget | Python most `garmin-connect` | aktivity a zdraví (#10), kola a časové řady (#17), zápis tréninků později |
 | `sheet` | PlanSource | Google tabulka (přes n8n push, později přímo Google API) | další na řadě |
 | `fit-import` | ActivitySource | nahraný FIT/GPX soubor | později, záloha bez Garminu |
 | `plan-parser` | PlanTransformer | – (deterministický parser zkratek) | později |
