@@ -292,6 +292,11 @@ fn main() -> Result<()> {
     }
 }
 
+/// Adresář se sestavenou webovou aplikací (`web/dist`); v obrazu `/usr/share/runlab/web`.
+fn web_dir(env: &HashMap<String, String>) -> PathBuf {
+    PathBuf::from(env.get("RUNLAB_WEB").cloned().unwrap_or_else(|| "web/dist".into()))
+}
+
 #[tokio::main]
 async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -318,7 +323,9 @@ async fn serve() -> Result<()> {
         .route("/api/volume", get(api_volume))
         .route("/health", get(|| async { "ok" }))
         .with_state(app.clone())
-        .merge(app.rt.router());
+        .merge(app.rt.router())
+        // nová webová aplikace pod /app a její JSON API (#75)
+        .merge(runlab_core::api::router(app.rt.clone(), web_dir(&env)));
     // celá aplikace za přihlášením (jen /health, /login a /prvni-spusteni jsou veřejné)
     let rt = app.rt.clone();
     let router = runlab_core::auth::protect(auth, Arc::new(move |t: &str, b: String| rt.page(t, b)), router);

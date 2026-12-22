@@ -25,6 +25,31 @@ jobs:
         working-directory: services/garmin-bridge
         run: python -m unittest -v
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      # Repozitář je ve formátu SHA-256, actions/checkout ho neumí.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Webová aplikace
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm run build
+
   core:
     runs-on: ubuntu-latest
     steps:

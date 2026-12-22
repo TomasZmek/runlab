@@ -16,7 +16,7 @@ runlab-mod-readiness = { path = "modules/readiness" }
 runlab-mod-race-prep = { path = "modules/race-prep" }
 runlab-mod-costs = { path = "modules/costs" }
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
