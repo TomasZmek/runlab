@@ -26,13 +26,23 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
   if (r.status === 401) toLogin();
-  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText);
+  if (!r.ok) {
+    const text = await r.text();
+    let msg = text || r.statusText;
+    try {
+      msg = JSON.parse(text).error ?? msg;
+    } catch {
+      /* odpověď není JSON */
+    }
+    throw new ApiError(r.status, msg);
+  }
   const type = r.headers.get('content-type') ?? '';
   return (type.includes('application/json') ? await r.json() : await r.text()) as T;
 }
 
 export const get = <T>(url: string) => request<T>('GET', url);
 export const post = <T>(url: string, body?: unknown) => request<T>('POST', url, body);
+export const del = <T>(url: string) => request<T>('DELETE', url);
 
 export async function loadMe(): Promise<Me> {
   const me = await get<Me>('/api/v1/me');

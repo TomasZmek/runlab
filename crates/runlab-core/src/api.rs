@@ -43,7 +43,7 @@ struct Can {
 }
 
 /// Stránky, které už má nová aplikace (cesta staré verze → cesta v aplikaci).
-const PORTED: &[(&str, &str)] = &[("/", "/app/"), ("/activities", "/app/aktivity")];
+const PORTED: &[(&str, &str)] = &[("/", "/app/"), ("/activities", "/app/aktivity"), ("/kalendar", "/app/kalendar")];
 
 /// Menu podle zapnutých modulů a oprávnění, rozdělené do skupin Trénink, Analýza a Správa.
 pub fn nav(rt: &Runtime) -> Vec<NavItem> {
@@ -105,7 +105,8 @@ pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
     let api = Router::new().route("/api/v1/me", get(me)).route("/api/v1/nav", get(nav_handler))
         .route("/api/v1/prehled", get(overview))
         .with_state(rt.clone())
-        .merge(crate::activity_api::router(rt));
+        .merge(crate::activity_api::router(rt.clone()))
+        .merge(crate::calendar_api::router(rt));
     let app = Router::new()
         .route("/app", get(|| async { (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, "/app/")]) }))
         .route("/app/", get(index))

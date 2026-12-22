@@ -4,6 +4,7 @@ pub mod activity_api;
 pub mod api;
 pub mod audit;
 pub mod calendar;
+pub mod calendar_api;
 pub mod detail;
 pub mod auth;
 pub mod health;

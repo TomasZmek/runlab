@@ -23,7 +23,7 @@ use polars::prelude::*;
 use rand::{rngs::OsRng, RngCore};
 use std::{collections::BTreeMap, sync::Arc};
 
-type F = BTreeMap<String, String>;
+pub(crate) type F = BTreeMap<String, String>;
 
 /// Typy aktivit pro ruční zápis (klíče jako u Garminu, ať se počítají do objemu stejně).
 pub const ACTIVITY_TYPES: &[(&str, &str)] = &[
@@ -123,14 +123,14 @@ fn opt(s: String) -> Option<String> {
 // ---------- práce s tabulkami ----------
 
 /// Jeden řádek tabulky podle `id`.
-fn find(rt: &Runtime, table: &Table, id: &str) -> Result<Option<DataFrame>> {
+pub(crate) fn find(rt: &Runtime, table: &Table, id: &str) -> Result<Option<DataFrame>> {
     let Some(df) = rt.store.read(table)? else { return Ok(None) };
     let row = df.lazy().filter(col("id").eq(lit(id))).collect()?;
     Ok((row.height() > 0).then_some(row))
 }
 
 /// Smaže ručně zapsaný záznam; záznam z jiného zdroje smazat nejde (přepsal by ho další import).
-fn delete_manual(rt: &Runtime, table: &Table, id: &str) -> Result<()> {
+pub(crate) fn delete_manual(rt: &Runtime, table: &Table, id: &str) -> Result<()> {
     let row = find(rt, table, id)?.ok_or_else(|| anyhow!("záznam neexistuje"))?;
     if col_str(&row, "source").first().map(String::as_str) != Some(SOURCE_MANUAL) {
         bail!("smazat jde jen ručně zapsaný záznam");

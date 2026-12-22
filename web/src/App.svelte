@@ -6,6 +6,7 @@
   import NotFound from './routes/NotFound.svelte';
   import Aktivity from './routes/Aktivity.svelte';
   import Aktivita from './routes/Aktivita.svelte';
+  import Kalendar from './routes/Kalendar.svelte';
   import type { Component } from 'svelte';
 
   const ready = Promise.all([loadMe(), get<NavItem[]>('/api/v1/nav')]);
@@ -14,6 +15,7 @@
     ['/', Prehled],
     ['/aktivity', Aktivity],
     ['/aktivity/:id', Aktivita],
+    ['/kalendar', Kalendar],
   ];
   const current = $derived.by((): { page: Component<any>; params: Record<string, string> } => {
     for (const [pattern, page] of pages) {
