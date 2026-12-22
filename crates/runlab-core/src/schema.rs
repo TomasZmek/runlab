@@ -105,6 +105,27 @@ pub static ACTIVITY_LAPS: Table = Table {
     ],
 };
 
+/// Časová řada aktivity. Neukládá se jako jedna tabulka, ale po aktivitách do
+/// `activity_streams/{id}.parquet` (viz `Store::write_stream`), proto není v `TABLES`.
+/// `t` = sekundy od začátku, `speed` v m/s, `distance_m` kumulativně.
+pub static ACTIVITY_STREAMS: Table = Table {
+    name: "activity_streams",
+    version: 1,
+    key: &["athlete_id", "activity_id", "t"],
+    columns: &[
+        i("athlete_id"),
+        t("activity_id"),
+        f("t"),
+        f("hr"),
+        f("speed"),
+        f("elevation"),
+        f("cadence"),
+        f("distance_m"),
+        f("lat"),
+        f("lon"),
+    ],
+};
+
 /// Denní zdraví. Každý zdroj má vlastní řádek, pohled si vybere podle pořadí důvěry.
 pub static HEALTH_DAILY: Table = Table {
     name: "health_daily",
@@ -284,7 +305,7 @@ mod tests {
     #[test]
     fn klice_existuji_a_jmena_jsou_unikatni() {
         let mut names = HashSet::new();
-        for t in TABLES {
+        for t in TABLES.iter().chain([&&ACTIVITY_STREAMS]) {
             assert!(names.insert(t.name), "duplicitní tabulka {}", t.name);
             let mut cols = HashSet::new();
             for c in t.columns {

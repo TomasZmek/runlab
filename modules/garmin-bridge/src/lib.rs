@@ -4,7 +4,7 @@
 //! data převádí do kanonických tabulek a ukládá pod zdrojem `garmin-bridge`.
 mod client;
 
-pub use client::{activities_df, Garmin, SOURCE};
+pub use client::{activities_df, laps_df, stream_df, Garmin, SOURCE};
 
 use anyhow::Result;
 use chrono::{Duration, Local, NaiveDate};
@@ -12,7 +12,8 @@ use runlab_core::{
     jobs::{Event, JobOutcome, JobSpec},
     module::{Capability, ConfigField, Manifest, Module, ModuleConfig},
     runtime::Runtime,
-    schema::{ACTIVITIES, HEALTH_DAILY},
+    schema::{ACTIVITIES, ACTIVITY_LAPS, HEALTH_DAILY},
+    web::col_str,
 };
 use std::{sync::Arc, time::Duration as StdDuration};
 
@@ -111,6 +112,59 @@ async fn sync_health(rt: Arc<Runtime>, sc: Garmin, pause: StdDuration) -> Result
     Ok(JobOutcome { records: ok as i64, message: format!("dny zdraví: {ok}, chyb: {failed}") })
 }
 
+/// Kolik aktivit za jeden běh jobu `detaily` (Garmin nezahlcovat; zbytek doběhne příště).
+const DETAILS_PER_RUN: usize = 10;
+/// Jak daleko zpět se detaily doplňují.
+const DETAILS_DAYS: i64 = 90;
+
+/// Kola a časové řady k aktivitám z Garminu, které je ještě nemají (nejnovější první).
+/// Zapsaná řada (i prázdná) značí „staženo“, takže se aktivita nestahuje znovu.
+async fn sync_details(rt: Arc<Runtime>, sc: Garmin, pause: StdDuration) -> Result<JobOutcome> {
+    let Some(df) = rt.store.read(&ACTIVITIES)? else {
+        return Ok(JobOutcome { records: 0, message: "zatím žádné aktivity".into() });
+    };
+    let from = (Local::now().date_naive() - Duration::days(DETAILS_DAYS)).to_string();
+    use polars::prelude::*;
+    let df = df
+        .lazy()
+        .filter(col("source").eq(lit(SOURCE)).and(col("date").gt_eq(lit(from))))
+        .sort(["start"], SortMultipleOptions::default().with_order_descending(true))
+        .collect()?;
+    let todo: Vec<(String, String)> = col_str(&df, "id")
+        .into_iter()
+        .zip(col_str(&df, "external_id"))
+        .filter(|(id, _)| !rt.store.has_stream(id))
+        .take(DETAILS_PER_RUN)
+        .collect();
+    let (mut ok, mut failed, mut last_err) = (0, 0, String::new());
+    for (id, ext) in &todo {
+        let res: Result<()> = async {
+            let splits = sc.get(&format!("/activities/{ext}/splits")).await?;
+            let details = sc.get(&format!("/activities/{ext}/details")).await?;
+            let laps = laps_df(id, &splits)?;
+            if laps.height() > 0 {
+                rt.store.upsert(&ACTIVITY_LAPS, laps)?;
+            }
+            rt.store.write_stream(id, stream_df(id, &details)?)?;
+            Ok(())
+        }
+        .await;
+        match res {
+            Ok(()) => ok += 1,
+            Err(e) => {
+                failed += 1;
+                last_err = format!("{id}: {e:#}");
+            }
+        }
+        tokio::time::sleep(pause).await;
+    }
+    if ok == 0 && failed > 0 {
+        anyhow::bail!("žádný detail aktivity se nepodařilo stáhnout ({failed} chyb, poslední {last_err})");
+    }
+    let err = if failed > 0 { format!(", poslední chyba {last_err}") } else { String::new() };
+    Ok(JobOutcome { records: ok as i64, message: format!("detaily aktivit: {ok}, chyb: {failed}{err}") })
+}
+
 impl Module for GarminBridge {
     fn manifest(&self) -> &'static Manifest {
         &MANIFEST
@@ -131,7 +185,7 @@ impl Module for GarminBridge {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let (http, http2, pause) = (self.http.clone(), self.http.clone(), self.pause);
+        let (http, http2, http3, pause) = (self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
                 let sc = client(&http, &rt.config(SOURCE));
@@ -140,6 +194,10 @@ impl Module for GarminBridge {
             JobSpec::new("zdravi", "Denní zdraví z Garminu", INTERVAL, move |rt| {
                 let sc = client(&http2, &rt.config(SOURCE));
                 sync_health(rt, sc, pause)
+            }),
+            JobSpec::new("detaily", "Kola a časové řady aktivit", INTERVAL, move |rt| {
+                let sc = client(&http3, &rt.config(SOURCE));
+                sync_details(rt, sc, pause)
             }),
         ]
     }
@@ -177,6 +235,31 @@ mod tests {
                     )
                 }),
             )
+            .route(
+                "/activities/{id}/splits",
+                get(|| async {
+                    Json(json!({"data": {"lapDTOs": [
+                        {"lapIndex": 1, "distance": 1000.0, "duration": 300.0, "averageHR": 140.0, "averageSpeed": 3.33},
+                        {"lapIndex": 2, "distance": 1000.0, "duration": 290.0, "averageHR": 150.0}
+                    ]}}))
+                }),
+            )
+            .route(
+                "/activities/{id}/details",
+                get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    if id.ends_with('3') {
+                        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "BRIDGE_INTERNAL_ERROR"})));
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({"data": {
+                            "metricDescriptors": [{"metricsIndex": 0, "key": "directHeartRate"}, {"metricsIndex": 2, "key": "sumDuration"},
+                                                  {"metricsIndex": 1, "key": "directSpeed"}],
+                            "activityDetailMetrics": [{"metrics": [120.0, 3.1, 0.0]}, {"metrics": [130.0, null, 5.0]}, {"metrics": [131.0]}]
+                        }})),
+                    )
+                }),
+            )
             .route("/wellness/hrv", get(|| async { Json(json!({"data": {"hrvSummary": {"lastNightAvg": 50.0}}})) }))
             .route("/wellness/rhr", get(|| async { Json(json!({"data": null})) }))
             .route("/wellness/sleep", get(|| async { Json(json!({"data": {"dailySleepDTO": {"sleepTimeSeconds": 27000.0}}})) }))
@@ -203,6 +286,21 @@ mod tests {
         let d = std::env::temp_dir().join(format!("runlab-gb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn detail_defenzivne() {
+        let empty = stream_df("garmin-bridge:1", &json!(null)).unwrap();
+        assert_eq!(empty.height(), 0);
+        assert_eq!(laps_df("garmin-bridge:1", &json!({"lapDTOs": "nic"})).unwrap().height(), 0);
+        // čas z directTimestamp, když chybí sumDuration
+        let v = json!({"metricDescriptors": [{"metricsIndex": 0, "key": "directTimestamp"}, {"metricsIndex": 1, "key": "directElevation"}],
+                       "activityDetailMetrics": [{"metrics": [1000.0, 200.0]}, {"metrics": [4000.0, 201.0]}, {"metrics": [4000.0, 202.0]}]});
+        let df = stream_df("garmin-bridge:1", &v).unwrap();
+        assert_eq!(runlab_core::web::col_f64(&df, "t"), vec![Some(0.0), Some(3.0)]);
+        assert_eq!(runlab_core::web::col_f64(&df, "elevation"), vec![Some(200.0), Some(201.0)]);
+        let laps = laps_df("garmin-bridge:1", &json!({"lapDTOs": [{"duration": 100.0}, {"duration": 50.0}]})).unwrap();
+        assert_eq!(runlab_core::web::col_f64(&laps, "start_offset_s"), vec![Some(0.0), Some(100.0)]);
     }
 
     #[test]
@@ -247,6 +345,18 @@ mod tests {
         assert!(hrv.iter().all(|v| *v == Some(50.0)));
         let rhr = runlab_core::web::col_f64(&h, "rhr");
         assert!(rhr.iter().all(Option::is_none), "chybějící hodnota zůstane null");
+
+        // detaily: kola a časová řada k nedávným aktivitám, podruhé už nic
+        let r = jobs::run_job(&rt, SOURCE, "detaily").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records > 0), "{r:?}");
+        let laps = rt.store.read(&ACTIVITY_LAPS).unwrap().unwrap();
+        assert!(laps.height() >= 2);
+        let ids = col_str(&laps, "activity_id");
+        let st = rt.store.read_stream(&ids[0]).unwrap().unwrap();
+        assert_eq!(runlab_core::web::col_f64(&st, "t"), vec![Some(0.0), Some(5.0)], "řádek bez času se zahodí");
+        assert_eq!(runlab_core::web::col_f64(&st, "speed"), vec![Some(3.1), None]);
+        let r = jobs::run_job(&rt, SOURCE, "detaily").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 0), "už staženo: {r:?}");
 
         // druhý běh zdraví už jen 3 dny
         let r = jobs::run_job(&rt, SOURCE, "zdravi").await;

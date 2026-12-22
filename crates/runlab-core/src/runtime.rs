@@ -200,7 +200,13 @@ impl Runtime {
     }
 
     pub fn nav(&self) -> Nav {
-        let mut nav: Nav = vec![("Přehled".into(), "/".into()), ("Aktivity".into(), "/activities".into())];
+        let mut nav: Nav = vec![
+            ("Přehled".into(), "/".into()),
+            ("Aktivity".into(), "/activities".into()),
+            ("Kalendář".into(), "/kalendar".into()),
+            ("Plán".into(), "/plan".into()),
+            ("Závody".into(), "/zavody".into()),
+        ];
         for m in self.enabled() {
             let mf = m.manifest();
             for e in mf.nav {
@@ -228,6 +234,14 @@ impl Runtime {
             .collect()
     }
 
+    pub fn activity_panels(&self, activity_id: &str) -> Vec<Widget> {
+        self.enabled()
+            .iter()
+            .flat_map(|m| m.activity_panels(self, activity_id))
+            .filter(|w| w.permission.is_none_or(auth::may))
+            .collect()
+    }
+
     /// Routy jádra pro správu modulů a routy všech modulů pod `/m/<id>`.
     /// Routy vypnutého modulu vrací 404, takže zapnutí a vypnutí funguje bez restartu.
     pub fn router(self: &Arc<Self>) -> Router {
@@ -239,7 +253,11 @@ impl Runtime {
             .route("/sync", post(sync_all))
             .route("/joby", get(jobs_page))
             .route("/joby/{module}/{job}/spustit", post(run_job_now))
-            .with_state(self.clone());
+            .with_state(self.clone())
+            .merge(crate::manual::router(self.clone()))
+            .merge(crate::calendar::router(self.clone()))
+            .merge(crate::detail::router(self.clone()))
+            .merge(crate::ingest::router(self.clone()));
         for m in &self.modules {
             if let Some(mr) = m.router(self.clone()) {
                 let id = m.manifest().id;

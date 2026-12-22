@@ -70,9 +70,10 @@ ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 
 | Modul | Co dělá |
 |---|---|
-| `garmin-bridge` | joby „aktivity“ a „zdravi“ přes Garmin most; ve výchozím stavu zapnutý |
+| `garmin-bridge` | joby „aktivity“, „zdravi“ a „detaily“ (kola a časové řady) přes Garmin most; ve výchozím stavu zapnutý |
+| `activity-map` | mapa trasy v detailu aktivity (Leaflet přibalený v modulu). Podklady OpenStreetMap stahuje runlab přes `/m/activity-map/dlazdice/…` a drží je 30 dní v `data/cache/activity-map/`, prohlížeč s OSM nemluví. Funguje kdekoli na světě, stáhnou se jen dlaždice míst, kde jsi běžel. Ve výchozím stavu vypnutý (posílá dotazy na dlaždice ven), zapíná se na stránce Moduly. Mapy.com (#58) a Google (#59) připravujeme |
 
-Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, výchozí).
+Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridge`, `mod-activity-map`, výchozí).
 `cargo build -p runlab-app --no-default-features` sestaví samotné jádro. Modul závisí jen na
 `runlab-core`, nikdy na jiném modulu; hlídá to `scripts/check-modules.sh` v CI.
 
@@ -91,6 +92,12 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /` | přehled: týdenní objem (SVG sloupce), měsíce, zdraví a regenerace, poslední aktivity |
 | `GET /activities` | posledních 300 aktivit |
 | `GET /api/volume?period=week\|month` | JSON: období, km, hodiny, počet běhů |
+| `GET /aktivity/{id}` | detail aktivity: souhrn, kola, čas v tepových zónách, grafy tempa (průměr 30 s), tepu a výšky |
+| `GET/POST /aktivity/nova` | ruční zápis aktivity (`source = manual`), seznam ručních s mazáním |
+| `GET/POST /plan`, `/plan/{id}` | plán: nadcházející a posledních 8 týdnů, přidání, stav / RPE / pocity / vazba na aktivitu |
+| `GET/POST /zavody` | závody: datum, vzdálenost, cílový čas, odpočet dní |
+| `GET /kalendar?mesic=RRRR-MM`, `POST /kalendar/blokace` | kalendář plán vs. skutečnost po týdnech, automatické párování aktivit s plánem, blokace (dovolená, služebka, nemoc) |
+| `POST /api/ingest/{tabulka}` | zápis řádků do kanonické tabulky z n8n či skriptu (token `ingest:<tabulka>`, viz níže) |
 | `POST /sync` | spustí hned všechny joby zapnutých modulů |
 | `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
 | `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
@@ -125,6 +132,12 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 - **API tokeny** (stránka Tokeny, správce) pro n8n a skripty: hlavička `Authorization: Bearer rl_…`,
   rozsah oprávnění (`activities:read`, `jobs:run`, `oblast:*`…), volitelná platnost. Token nesmí víc než role
   uživatele, který ho vytvořil; ukládá se jen otisk, hodnota se ukáže jednou. CSRF se u tokenu nekontroluje.
+- **Ingest API** pro data, která runlab sám nestahuje (plán z tabulky přes n8n, jiné hodinky, váha…):
+  `POST /api/ingest/<tabulka>` s tokenem `ingest:<tabulka>` a tělem
+  `{"source": "n8n-sheet", "rows": [{"external_id": "2026-01-05", "date": "2026-01-05", "text": "10 km volně"}]}`.
+  Řádky se ověří proti schématu (neznámý sloupec, špatný typ, chybějící klíč nebo duplicita = 400 a nezapíše se nic),
+  `athlete_id` a `id` (`source:external_id`) doplní jádro, opakované poslání stejné řádky přepíše. `source` nesmí být
+  `manual` ani id modulu; `job_runs` přes ingest nejde; max. 5000 řádků. Odpověď `{"table", "source", "rows"}`, každý zápis v auditu.
 - **Audit** (stránka Audit, správce): přihlášení i neúspěšná, změny účtů, rolí, tokenů a modulů, ruční
   spuštění jobů. Bez hesel, tokenů a dat; `data/auth/audit.jsonl`.
 - **Obnova přístupu:** v terminálu kontejneru `runlab admin reset-password <jméno>` (vypíše nové heslo,
@@ -136,6 +149,8 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 |---|---|---|
 | `RUNLAB_DATA` | `./data` (v kontejneru `/data`) | složka s Parquet soubory |
 | `GARMIN_URL` | `http://garmin-connect:8000` | adresa Garmin mostu (lze změnit i na stránce Moduly) |
+| `MAP_PROVIDER` | `osm` | mapové podklady modulu activity-map (zatím jen `osm`) |
+| `MAP_TILE_URL` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | adresa dlaždic OSM, např. vlastní dlaždicový server |
 | `GARMIN_API_KEY` | (povinné) | sdílený klíč mostu, aspoň 32 znaků, v `.env` |
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
 | `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu (lze změnit i na stránce Moduly) |

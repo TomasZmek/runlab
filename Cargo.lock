@@ -2387,12 +2387,13 @@ dependencies = [
 
 [[package]]
 name = "runlab-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
  "polars",
  "runlab-core",
+ "runlab-mod-activity-map",
  "runlab-mod-garmin-bridge",
  "serde",
  "serde_json",
@@ -2403,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2423,8 +2424,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "runlab-mod-activity-map"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "polars",
+ "reqwest",
+ "runlab-core",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "runlab-mod-garmin-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",

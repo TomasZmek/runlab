@@ -30,6 +30,8 @@ fn modules() -> Result<Vec<Arc<dyn Module>>> {
     let mut m: Vec<Arc<dyn Module>> = Vec::new();
     #[cfg(feature = "mod-garmin-bridge")]
     m.push(Arc::new(runlab_mod_garmin_bridge::GarminBridge::new()?));
+    #[cfg(feature = "mod-activity-map")]
+    m.push(Arc::new(runlab_mod_activity_map::ActivityMap::new()?));
     Ok(m)
 }
 
@@ -75,7 +77,7 @@ fn activities_table(df: &DataFrame, limit: usize) -> String {
         .limit(limit as u32)
         .collect()
         .unwrap_or_default();
-    let (start, name, typ) = (col_str(&df, "start"), col_str(&df, "name"), col_str(&df, "type"));
+    let (id, start, name, typ) = (col_str(&df, "id"), col_str(&df, "start"), col_str(&df, "name"), col_str(&df, "type"));
     let (dist, dur, spd, hr, elev) = (
         col_f64(&df, "distance_m"),
         col_f64(&df, "duration_s"),
@@ -88,9 +90,10 @@ fn activities_table(df: &DataFrame, limit: usize) -> String {
     );
     for i in 0..df.height() {
         t += &format!(
-            "<tr><td>{}</td><td class=\"l\">{}</td><td class=\"l mut\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td class=\"l\"><a href=\"/aktivity/{}\">{}</a></td><td class=\"l mut\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             esc(start[i].get(..16).unwrap_or(&start[i])),
-            esc(&name[i]),
+            esc(&id[i]),
+            esc(if name[i].is_empty() { "(bez názvu)" } else { &name[i] }),
             esc(&typ[i]),
             num(dist[i].map(|d| d / 1000.0), 2),
             hms(dur[i]),
@@ -195,6 +198,11 @@ async fn activities(State(app): State<Shared>) -> Resp {
     let body = match app.activities().map_err(ise)? {
         Some(a) => format!("<h2>Aktivity</h2>{}", activities_table(&a, 300)),
         None => "<p>Zatím žádná data.</p>".into(),
+    };
+    let body = if runlab_core::auth::may("activities:write") {
+        format!("<p><a href=\"/aktivity/nova\">+ Zapsat aktivitu ručně</a></p>{body}")
+    } else {
+        body
     };
     Ok(app.page("Aktivity", body))
 }
