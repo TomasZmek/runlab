@@ -138,6 +138,12 @@ pub trait Module: Send + Sync + 'static {
         vec![]
     }
 
+    /// Panely v detailu aktivity `/aktivity/{id}` (mapa, analýzy…); volá se jen u zapnutého modulu.
+    /// HTML vkládá jádro tak, jak je: modul musí escapovat vše, co nepochází od něj.
+    fn activity_panels(&self, _rt: &Runtime, _activity_id: &str) -> Vec<Widget> {
+        vec![]
+    }
+
     /// Periodické úlohy (sync apod.); plánovač je spouští jen u zapnutého modulu.
     fn jobs(&self) -> Vec<JobSpec> {
         vec![]

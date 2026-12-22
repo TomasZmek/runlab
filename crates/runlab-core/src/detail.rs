@@ -157,6 +157,11 @@ fn render(rt: &Runtime, id: &str) -> Result<Option<Html<String>>> {
         num(v("aerobic_te"), 1),
     );
 
+    // panely modulů (mapa trasy apod.)
+    for w in rt.activity_panels(id) {
+        b += &format!("<h3>{}</h3>{}", esc(&w.title), w.html);
+    }
+
     // kola
     if let Some(laps) = rt.store.read(&ACTIVITY_LAPS)? {
         let laps = laps.lazy().filter(col("activity_id").eq(lit(id))).sort(["lap"], Default::default()).collect()?;

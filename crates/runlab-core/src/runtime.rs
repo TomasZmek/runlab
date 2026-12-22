@@ -234,6 +234,14 @@ impl Runtime {
             .collect()
     }
 
+    pub fn activity_panels(&self, activity_id: &str) -> Vec<Widget> {
+        self.enabled()
+            .iter()
+            .flat_map(|m| m.activity_panels(self, activity_id))
+            .filter(|w| w.permission.is_none_or(auth::may))
+            .collect()
+    }
+
     /// Routy jádra pro správu modulů a routy všech modulů pod `/m/<id>`.
     /// Routy vypnutého modulu vrací 404, takže zapnutí a vypnutí funguje bez restartu.
     pub fn router(self: &Arc<Self>) -> Router {

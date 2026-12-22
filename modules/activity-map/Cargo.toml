@@ -1,0 +1,17 @@
+[package]
+name = "runlab-mod-activity-map"
+description = "Modul: mapa trasy v detailu aktivity (OpenStreetMap, dlaždice přes runlab s mezipamětí)."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+polars.workspace = true
