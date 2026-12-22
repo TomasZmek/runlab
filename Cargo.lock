@@ -2394,6 +2394,7 @@ dependencies = [
  "polars",
  "runlab-core",
  "runlab-mod-activity-map",
+ "runlab-mod-costs",
  "runlab-mod-garmin-bridge",
  "runlab-mod-sheet",
  "serde",
@@ -2439,6 +2440,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "runlab-mod-costs"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "polars",
+ "runlab-core",
+ "serde",
+]
+
+[[package]]
 name = "runlab-mod-garmin-bridge"
 version = "0.3.0"
 dependencies = [
@@ -2454,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "runlab-mod-sheet"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
