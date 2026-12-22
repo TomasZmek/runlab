@@ -49,6 +49,13 @@ def race_predictions():
             "time10K": round(3120 * k), "timeHalfMarathon": round(6900 * k), "timeMarathon": round(14600 * k)}
 
 
+@app.get("/calendar")
+def calendar(start: str, end: str):
+    # vymyšlené tréninky v kalendáři Garminu: každý druhý den od zítřka, týden dopředu
+    names = ["Rozklus 8 km", "Intervaly 6×800 m", "Tempo 5 km", "Dlouhý běh 16 km"]
+    today = date.today()
+    return [{"workoutScheduleId": 9000 + i, "workoutId": 800 + i, "date": str(today + timedelta(days=1 + 2 * i)),
+             "workoutName": names[i % len(names)], "sportTypeKey": "running"} for i in range(4)]
 @app.get("/wellness/hrv")
 def hrv(day: str): return {"hrvSummary": {"lastNightAvg": random.randint(45, 75)}}
 @app.get("/wellness/rhr")

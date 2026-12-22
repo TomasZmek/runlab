@@ -4,7 +4,7 @@
 //! data převádí do kanonických tabulek a ukládá pod zdrojem `garmin-bridge`.
 mod client;
 
-pub use client::{activities_df, laps_df, stream_df, Garmin, SOURCE};
+pub use client::{activities_df, laps_df, scheduled, scheduled_df, stream_df, Garmin, SOURCE, WATCH_TARGET};
 
 use anyhow::Result;
 use chrono::{Duration, Local, NaiveDate};
@@ -12,7 +12,7 @@ use runlab_core::{
     jobs::{Event, JobOutcome, JobSpec},
     module::{Capability, ConfigField, Manifest, Module, ModuleConfig},
     runtime::Runtime,
-    schema::{ACTIVITIES, ACTIVITY_LAPS, DEFAULT_ATHLETE, HEALTH_DAILY, PROFILE},
+    schema::{ACTIVITIES, ACTIVITY_LAPS, DEFAULT_ATHLETE, HEALTH_DAILY, PROFILE, WORKOUT_STATUS},
     web::{col_f64, col_str},
 };
 use std::{sync::Arc, time::Duration as StdDuration};
@@ -24,7 +24,7 @@ const INTERVAL: StdDuration = StdDuration::from_secs(30 * 60);
 static MANIFEST: Manifest = Manifest {
     id: SOURCE,
     name: "Garmin (Python most)",
-    description: "Aktivity a denní zdraví z Garmin Connect přes službu garmin-connect (knihovna garminconnect).",
+    description: "Aktivity, denní zdraví a tréninky v kalendáři z Garmin Connect přes službu garmin-connect (knihovna garminconnect).",
     version: 1,
     capabilities: &[Capability::ActivitySource, Capability::HealthSource],
     config: &[
@@ -70,6 +70,27 @@ fn client(http: &reqwest::Client, cfg: &ModuleConfig) -> Garmin {
         key: cfg.get("api_key").unwrap_or_default().to_string(),
         http: http.clone(),
     }
+}
+
+/// Okno kalendáře Garminu: týden zpět a šest týdnů dopředu (most povolí nejvýš 90 dní).
+const CAL_BACK: i64 = 7;
+const CAL_AHEAD: i64 = 42;
+
+/// Tréninky naplánované v kalendáři Garminu (i ty, které tam poslalo n8n). Okno se pokaždé
+/// nahradí celé, takže zmizí i tréninky, které někdo z kalendáře odebral.
+async fn sync_calendar(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
+    let today = Local::now().date_naive();
+    let (from, to) = (today - Duration::days(CAL_BACK), today + Duration::days(CAL_AHEAD));
+    let items = scheduled(&sc.get(&format!("/calendar?start={from}&end={to}")).await?);
+    use polars::prelude::{col, lit};
+    let (f, t) = (from.to_string(), to.to_string());
+    let old = col("target")
+        .eq(lit(WATCH_TARGET))
+        .and(col("state").eq(lit("scheduled")))
+        .and(col("date").gt_eq(lit(f.as_str())))
+        .and(col("date").lt_eq(lit(t.as_str())));
+    rt.store.replace(&WORKOUT_STATUS, old, scheduled_df(&items)?)?;
+    Ok(JobOutcome { records: items.len() as i64, message: format!("tréninky v kalendáři Garminu {from} až {to}: {}", items.len()) })
 }
 
 /// Aktivity: první běh stáhne historii (od `sync_from`, jinak rok zpět), další jen posledních 14 dní.
@@ -227,7 +248,8 @@ impl Module for GarminBridge {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let (http, http2, http3, http4, pause) = (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
+        let (http, http2, http3, http4, http5, pause) =
+            (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
                 let sc = client(&http, &rt.config(SOURCE));
@@ -245,6 +267,10 @@ impl Module for GarminBridge {
                 let sc = client(&http4, &rt.config(SOURCE));
                 sync_predictions(rt, sc)
             }),
+            JobSpec::new("kalendar", "Tréninky v kalendáři Garminu", INTERVAL, move |rt| {
+                let sc = client(&http5, &rt.config(SOURCE));
+                sync_calendar(rt, sc)
+            }),
         ]
     }
 }
@@ -253,6 +279,7 @@ impl Module for GarminBridge {
 mod tests {
     use super::*;
     use axum::{extract::Query, http::HeaderMap, routing::get, Json, Router};
+    use polars::prelude::df;
     use runlab_core::{jobs, store::Store};
     use serde_json::json;
     use std::collections::HashMap;
@@ -311,6 +338,23 @@ mod tests {
                             "activityDetailMetrics": [{"metrics": [120.0, 3.1, 0.0]}, {"metrics": [130.0, null, 5.0]}, {"metrics": [131.0]}]
                         }})),
                     )
+                }),
+            )
+            .route(
+                "/calendar",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    // první volání dva tréninky, další už jen jeden (druhý někdo z kalendáře odebral)
+                    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let from = NaiveDate::parse_from_str(&q["start"], "%Y-%m-%d").unwrap();
+                    assert!(q.contains_key("end"));
+                    let (d1, d2) = ((from + Duration::days(8)).to_string(), (from + Duration::days(9)).to_string());
+                    let mut items = vec![json!({"workoutScheduleId": 501, "workoutId": 77, "date": d1, "workoutName": "Syntetické intervaly",
+                        "sportTypeKey": "running"})];
+                    if n == 0 {
+                        items.push(json!({"id": 502, "workout": {"workoutId": 78, "workoutName": "Syntetický klus"}, "calendarDate": format!("{d2}T00:00:00")}));
+                    }
+                    Json(json!({"data": items}))
                 }),
             )
             .route("/wellness/hrv", get(|| async { Json(json!({"data": {"hrvSummary": {"lastNightAvg": 50.0}}})) }))
@@ -421,6 +465,18 @@ mod tests {
         assert_eq!(latest_profile(&rt).unwrap()["pred_10k"], 3105.0);
         let r = jobs::run_job(&rt, SOURCE, "predikce").await;
         assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 0), "{r:?}");
+
+        // kalendář: okno se nahradí celé, odebraný trénink zmizí; starší řádky mimo okno zůstanou
+        let old = df!("athlete_id" => [DEFAULT_ATHLETE], "workout_id" => ["garmin-cal:1"], "target" => [WATCH_TARGET],
+            "date" => ["2020-01-01"], "state" => ["scheduled"]).unwrap();
+        rt.store.upsert(&WORKOUT_STATUS, old).unwrap();
+        let r = jobs::run_job(&rt, SOURCE, "kalendar").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 2), "{r:?}");
+        let r = jobs::run_job(&rt, SOURCE, "kalendar").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 1), "{r:?}");
+        let ws = rt.store.read(&WORKOUT_STATUS).unwrap().unwrap();
+        assert_eq!(col_str(&ws, "workout_id"), ["garmin-cal:1", "garmin-cal:501"]);
+        assert_eq!(col_str(&ws, "name")[1], "Syntetické intervaly");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -433,6 +489,22 @@ mod tests {
         let runs = jobs::recent_runs(&rt, 5).unwrap().unwrap();
         assert_eq!(runlab_core::web::col_str(&runs, "result"), ["chyba"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn kalendar_defenzivne() {
+        let v = json!({"workoutScheduleList": [
+            {"workoutScheduleId": 1, "date": "2026-03-02", "workoutName": "A", "sportTypeKey": "running"},
+            {"id": 2, "itemType": "workout", "calendarDate": "2026-03-03T00:00:00", "title": "B", "workout": {"workoutId": 9}},
+            {"id": 3, "itemType": "activity", "date": "2026-03-03"},
+            {"id": 4, "date": "nevim"},
+            {"date": "2026-03-04"}
+        ]});
+        let items = scheduled(&v);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1], client::Scheduled { schedule_id: "2".into(), workout_id: Some("9".into()), date: "2026-03-03".into(), name: Some("B".into()), sport: None });
+        assert!(scheduled(&json!(null)).is_empty());
+        assert!(scheduled(&json!({"x": 1})).is_empty());
     }
 
     #[test]

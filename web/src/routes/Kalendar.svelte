@@ -8,6 +8,12 @@
 
   const mesic = $derived(new URLSearchParams(route.search).get('mesic') ?? '');
   let data = $state<CalMonth | null>(null);
+  /** Hodinky: ciferník s řemínkem. */
+  const watchIcon = 'M9 2h6l1 4H8zM8 18h8l-1 4H9zM8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM12 9.5V12l1.5 1.5';
+  /** Nadcházející tréninky, které podle kalendáře Garminu v hodinkách chybí. */
+  const missing = $derived(
+    (data?.weeks ?? []).flatMap((w) => w.days.flatMap((d) => d.plans.filter((p) => p.in_watch === false).map((p) => ({ date: d.date, text: p.text })))),
+  );
   let error = $state('');
   let reload = $state(0);
 
@@ -101,6 +107,13 @@
 {:else if !data}
   <div class="card sk" aria-busy="true"></div>
 {:else}
+  {#if missing.length}
+    <div class="notice watchwarn" role="status">
+      <b>{missing.length === 1 ? '1 trénink' : missing.length < 5 ? `${missing.length} tréninky` : `${missing.length} tréninků`} v příštích dvou týdnech
+        {missing.length === 1 ? 'není' : 'nejsou'} v hodinkách:</b>
+      {missing.map((m) => `${fmtDate(m.date)} ${m.text}`).join(' · ')}
+    </div>
+  {/if}
   <div class="card cal">
     <div class="grid hdr" aria-hidden="true">
       {#each weekdays as w (w)}<div>{w}</div>{/each}
@@ -122,10 +135,21 @@
             {#if d.block}<div class="bl">{d.block.label}</div>{/if}
             {#each d.races as r (r)}<div class="race">🏁 {r}</div>{/each}
             {#each d.plans as p (p.id)}
-              <button class={['plan', p.state]} title="{stateLabel[p.state]}{p.feeling ? ' · ' + p.feeling : ''}" onclick={() => openPlan(p, d.date)} disabled={!data.can_write}>
+              <button
+                class={['plan', p.state, { nowatch: p.in_watch === false }]}
+                title="{stateLabel[p.state]}{p.in_watch === false ? ' · není v hodinkách' : ''}{p.feeling ? ' · ' + p.feeling : ''}"
+                onclick={() => openPlan(p, d.date)}
+                disabled={!data.can_write}
+              >
                 <i aria-hidden="true"></i><span>{p.text}</span>
-                <span class="sr-only">({stateLabel[p.state]})</span>
+                <span class="sr-only">({stateLabel[p.state]}{p.in_watch === false ? ', není v hodinkách' : ''})</span>
               </button>
+            {/each}
+            {#each d.watch as wt, i (i)}
+              <div class="watch" title="V kalendáři Garminu: {wt.name}">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d={watchIcon} /></svg>
+                <span class="sr-only">V hodinkách:</span><span class="wn">{wt.name}</span>
+              </div>
             {/each}
             {#each d.acts as a (a.id)}
               <a class={['act', a.group, { paired: a.paired }]} href="/app/aktivity/{encodeURIComponent(a.id)}" onclick={link} title={a.name}>
@@ -151,6 +175,10 @@
     <li><i class="skipped"></i>vynecháno</li>
     <li><i class="planned"></i>naplánováno</li>
     <li><i class="rest"></i>volno</li>
+    {#if data.watch_synced}
+      <li><svg class="lw" viewBox="0 0 24 24" aria-hidden="true"><path d={watchIcon} /></svg>v hodinkách (kalendář Garminu)</li>
+      <li><i class="nowatch-l"></i>v příštích dvou týdnech, ale v hodinkách chybí</li>
+    {/if}
   </ul>
 
   <section class="card blocks">
@@ -375,6 +403,45 @@
   .planned i,
   .legend i.planned {
     background: var(--info);
+  }
+  .plan.nowatch {
+    box-shadow: inset 0 0 0 1.5px var(--warn);
+  }
+  .legend i.nowatch-l {
+    background: transparent;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1.5px var(--warn);
+  }
+  .watch {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.75rem;
+    color: var(--info);
+    padding: 2px 6px;
+    min-width: 0;
+  }
+  .wn {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .watch svg,
+  .legend .lw {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .legend .lw {
+    color: var(--info);
+  }
+  .watchwarn {
+    margin-bottom: var(--gap);
   }
   .act {
     display: flex;
