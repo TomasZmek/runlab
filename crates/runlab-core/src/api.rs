@@ -48,6 +48,7 @@ const PORTED: &[(&str, &str)] = &[
     ("/activities", "/app/aktivity"),
     ("/kalendar", "/app/kalendar"),
     ("/zavody", "/app/zavody"),
+    ("/zony", "/app/zony"),
     ("/moduly", "/app/moduly"),
     ("/joby", "/app/joby"),
     ("/ucet", "/app/ucet"),
@@ -63,7 +64,7 @@ const PORTED: &[(&str, &str)] = &[
 
 /// Menu podle zapnutých modulů a oprávnění, rozdělené do skupin Trénink, Analýza a Správa.
 pub fn nav(rt: &Runtime) -> Vec<NavItem> {
-    let core = ["/", "/activities", "/kalendar", "/plan", "/zavody"];
+    let core = ["/", "/activities", "/kalendar", "/plan", "/zavody", "/zony"];
     let admin = ["/joby", "/moduly"];
     let mut items: Vec<NavItem> = rt
         .nav()
@@ -129,7 +130,8 @@ pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
         .with_state(rt.clone())
         .merge(crate::activity_api::router(rt.clone()))
         .merge(crate::calendar_api::router(rt.clone()))
-        .merge(crate::admin_api::router(rt));
+        .merge(crate::admin_api::router(rt.clone()))
+        .merge(crate::zones::router(rt));
     let app = Router::new()
         .route("/app", get(|| async { (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, "/app/")]) }))
         .route("/app/", get(index))
