@@ -5,6 +5,7 @@
   import Prehled from './routes/Prehled.svelte';
   import NotFound from './routes/NotFound.svelte';
   import Aktivity from './routes/Aktivity.svelte';
+  import NovaAktivita from './routes/NovaAktivita.svelte';
   import Aktivita from './routes/Aktivita.svelte';
   import Kalendar from './routes/Kalendar.svelte';
   import Zavody from './routes/Zavody.svelte';
@@ -26,6 +27,7 @@
   const pages: [string, Component<any>][] = [
     ['/', Prehled],
     ['/aktivity', Aktivity],
+    ['/aktivity/nova', NovaAktivita],
     ['/aktivity/:id', Aktivita],
     ['/kalendar', Kalendar],
     ['/zavody', Zavody],

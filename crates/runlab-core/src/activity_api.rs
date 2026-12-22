@@ -25,7 +25,46 @@ pub const MAX_POINTS: usize = 1200;
 const PER_PAGE: usize = 30;
 
 pub fn router(rt: Arc<Runtime>) -> Router {
-    Router::new().route("/api/v1/aktivity", get(list)).route("/api/v1/aktivity/{id}", get(detail)).with_state(rt)
+    Router::new()
+        .route("/api/v1/aktivity", get(list).post(create))
+        .route("/api/v1/aktivity/{id}", get(detail).delete(remove))
+        .with_state(rt)
+}
+
+/// Ručně zapsaná aktivita: `{date, time, type, name, distance_km, duration, avg_hr, max_hr, elevation_m, kcal}`.
+async fn create(State(rt): State<Arc<Runtime>>, Json(v): Json<serde_json::Value>) -> Response {
+    let f = crate::calendar_api::fields(&v);
+    match crate::manual::activity_row(&f).and_then(|row| {
+        let id = col_str(&row, "id").into_iter().next().unwrap_or_default();
+        rt.store.upsert(&ACTIVITIES, row).map(|_| id)
+    }) {
+        Ok(id) => {
+            crate::audit::audit("aktivita-zapsana", f.get("date").map(String::as_str).unwrap_or(""));
+            (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
+/// Smazat jde jen ručně zapsanou aktivitu (z Garminu by ji další synchronizace vrátila).
+async fn remove(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
+    match crate::manual::delete_manual(&rt, &ACTIVITIES, &id) {
+        Ok(()) => {
+            crate::audit::audit("data-smazano", &format!("activities {id}"));
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
+fn bad(e: anyhow::Error) -> Response {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": format!("{e:#}") }))).into_response()
+}
+
+#[derive(Serialize, Debug)]
+pub struct TypeItem {
+    pub id: &'static str,
+    pub label: &'static str,
 }
 
 fn err(e: anyhow::Error) -> Response {
@@ -78,6 +117,9 @@ pub struct List {
     pub totals: Totals,
     /// Skupiny typů, které se v datech vyskytují (pro filtr).
     pub groups: Vec<&'static str>,
+    /// Typy pro ruční zápis a zda ho uživatel smí.
+    pub types: Vec<TypeItem>,
+    pub can_write: bool,
 }
 
 /// Skupina typu aktivity pro filtr a ikonu.
@@ -152,7 +194,15 @@ pub fn filter(all: Vec<Item>, q: &ListQuery) -> List {
     let pages = hits.len().div_ceil(PER_PAGE).max(1);
     let page = q.strana.unwrap_or(1).clamp(1, pages);
     let items = hits.into_iter().skip((page - 1) * PER_PAGE).take(PER_PAGE).collect();
-    List { items, page, pages, totals, groups }
+    List {
+        items,
+        page,
+        pages,
+        totals,
+        groups,
+        types: crate::manual::ACTIVITY_TYPES.iter().map(|(id, label)| TypeItem { id, label }).collect(),
+        can_write: crate::auth::may("activities:write"),
+    }
 }
 
 async fn list(State(rt): State<Arc<Runtime>>, Query(q): Query<ListQuery>) -> Response {

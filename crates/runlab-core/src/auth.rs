@@ -101,7 +101,7 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     let p = |s: &str| Some(s.to_string());
     match path {
         "/" | "/activities" | "/api/volume" | "/api/v1/prehled" => p("activities:read"),
-        _ if path.starts_with("/api/v1/aktivity") => p("activities:read"),
+        _ if path.starts_with("/api/v1/aktivity") => p(if read { "activities:read" } else { "activities:write" }),
         _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") || path.starts_with("/api/v1/zavody") => p(if read { "plan:read" } else { "plan:write" }),
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
@@ -1510,6 +1510,8 @@ mod tests {
         assert_eq!(g("/api/v1/kalendar").as_deref(), Some("plan:read"));
         assert_eq!(po("/api/v1/plan").as_deref(), Some("plan:write"));
         assert_eq!(g("/api/v1/zavody").as_deref(), Some("plan:read"));
+        assert_eq!(po("/api/v1/aktivity").as_deref(), Some("activities:write"));
+        assert_eq!(g("/api/v1/aktivity/x").as_deref(), Some("activities:read"));
         assert_eq!(g("/api/v1/moduly").as_deref(), Some("modules:read"));
         assert_eq!(g("/api/v1/ucet").as_deref(), None);
         assert_eq!(po("/api/v1/ucet/heslo").as_deref(), None);
