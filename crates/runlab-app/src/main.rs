@@ -36,6 +36,8 @@ fn modules() -> Result<Vec<Arc<dyn Module>>> {
     m.push(Arc::new(runlab_mod_sheet::Sheet));
     #[cfg(feature = "mod-readiness")]
     m.push(Arc::new(runlab_mod_readiness::Readiness));
+    #[cfg(feature = "mod-costs")]
+    m.push(Arc::new(runlab_mod_costs::Costs));
     Ok(m)
 }
 
