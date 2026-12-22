@@ -48,6 +48,8 @@ const PORTED: &[(&str, &str)] = &[
     ("/activities", "/app/aktivity"),
     ("/kalendar", "/app/kalendar"),
     ("/zavody", "/app/zavody"),
+    ("/moduly", "/app/moduly"),
+    ("/joby", "/app/joby"),
     ("/m/readiness", "/app/m/readiness"),
     ("/m/progress", "/app/m/progress"),
     ("/m/race-prep", "/app/m/race-prep"),
@@ -116,7 +118,8 @@ pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
         .route("/api/v1/prehled", get(overview))
         .with_state(rt.clone())
         .merge(crate::activity_api::router(rt.clone()))
-        .merge(crate::calendar_api::router(rt));
+        .merge(crate::calendar_api::router(rt.clone()))
+        .merge(crate::admin_api::router(rt));
     let app = Router::new()
         .route("/app", get(|| async { (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, "/app/")]) }))
         .route("/app/", get(index))

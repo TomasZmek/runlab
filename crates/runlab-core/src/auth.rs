@@ -104,6 +104,8 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
         _ if path == "/ucet" || path.starts_with("/ucet/") => None,
+        _ if path.starts_with("/api/v1/moduly") => p(if read { "modules:read" } else { "modules:manage" }),
+        _ if path.starts_with("/api/v1/joby") => p(if read { "jobs:read" } else { "jobs:run" }),
         "/moduly" if read => p("modules:read"),
         "/joby" if read => p("jobs:read"),
         "/sync" => p("jobs:run"),
@@ -1497,6 +1499,10 @@ mod tests {
         assert_eq!(g("/api/v1/kalendar").as_deref(), Some("plan:read"));
         assert_eq!(po("/api/v1/plan").as_deref(), Some("plan:write"));
         assert_eq!(g("/api/v1/zavody").as_deref(), Some("plan:read"));
+        assert_eq!(g("/api/v1/moduly").as_deref(), Some("modules:read"));
+        assert_eq!(po("/api/v1/moduly/sheet/zapnout").as_deref(), Some("modules:manage"));
+        assert_eq!(g("/api/v1/joby").as_deref(), Some("jobs:read"));
+        assert_eq!(po("/api/v1/joby/garmin-bridge/sync").as_deref(), Some("jobs:run"));
         assert_eq!(po("/api/v1/zavody").as_deref(), Some("plan:write"));
         assert_eq!(required_permission(&Method::DELETE, "/api/v1/kalendar/blokace/x").as_deref(), Some("plan:write"));
         assert_eq!(g("/planovac").as_deref(), None, "jen /plan a /plan/…");
