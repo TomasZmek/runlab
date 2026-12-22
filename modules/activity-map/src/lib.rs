@@ -66,8 +66,7 @@ static MANIFEST: Manifest = Manifest {
     ],
     permissions: &["activity-map:read"],
     nav: &[],
-    // posílá dotazy na dlaždice ven, proto se zapíná vědomě
-    default_enabled: false,
+    default_enabled: true,
 };
 
 pub struct ActivityMap {
