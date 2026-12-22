@@ -84,6 +84,8 @@ pub static ACTIVITIES: Table = Table {
         f("kcal"),
         f("avg_speed"),
         f("aerobic_te"),
+        // VO2max odhadnutý hodinkami u aktivity (Garmin `vO2MaxValue`); přidáno pro modul progress (#24)
+        f("vo2max"),
     ],
 };
 

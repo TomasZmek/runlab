@@ -213,14 +213,14 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 
 | Modul | Schopnosti | Externí závislost | Stav |
 |---|---|---|---|
-| `garmin-bridge` | ActivitySource, HealthSource, WorkoutTarget | Python most `garmin-connect` | aktivity a zdraví (#10), kola a časové řady (#17), zápis tréninků později |
+| `garmin-bridge` | ActivitySource, HealthSource, WorkoutTarget | Python most `garmin-connect` | aktivity a zdraví (#10), kola a časové řady (#17), predikce a VO2max (#24), zápis tréninků později |
 | `sheet` | PlanSource | Google tabulka (přes n8n push, později přímo Google API) | hotové (#19) |
 | `fit-import` | ActivitySource | nahraný FIT/GPX soubor | později, záloha bez Garminu |
 | `plan-parser` | PlanTransformer | – (deterministický parser zkratek) | později |
 | `plan-ai` | PlanTransformer | OpenAI / Anthropic / lokální model | později (dnes dělá n8n) |
 | `notion-mirror` | Mirror | Notion API | jen pokud bude Notion jako doplněk |
 | `race-prep` | View | – (races, plan, activities, profile) | hotové (#23) |
-| `progress` | View | – (activities, profile, predikce) | fáze 3 |
+| `progress` | View | – (activities, profile, predikce) | hotové (#24) |
 | `readiness` | View | – (health_daily, activities, plan) | hotové (#25) |
 | `costs` | View | – (expenses; ruční výdaje se zdrojem `costs`) | hotové (#26) |
 | `garmin-official` | ActivitySource, HealthSource, WorkoutTarget | oficiální Garmin API | jen pokud bude dostupné |
