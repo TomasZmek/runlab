@@ -78,7 +78,7 @@ pub fn plan_kind(text: &str) -> &'static str {
     }
 }
 
-fn act_kind(typ: &str) -> &'static str {
+pub(crate) fn act_kind(typ: &str) -> &'static str {
     match typ {
         t if t.contains("running") => "running",
         t if t.contains("cycling") || t.contains("biking") => "cycling",
@@ -139,9 +139,9 @@ pub(crate) fn load_plans(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Plan>
 }
 
 /// (id, od, do, druh, poznámka, zdroj) blokací, které zasahují do rozsahu.
-type Block = (String, String, String, String, String, String);
+pub(crate) type Block = (String, String, String, String, String, String);
 
-fn load_blocks(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Block>> {
+pub(crate) fn load_blocks(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Block>> {
     let Some(df) = rt.store.read(&CALENDAR_BLOCKS)? else { return Ok(vec![]) };
     let df = df.lazy().filter(col("start_date").lt_eq(lit(to)).and(col("end_date").gt_eq(lit(from)))).collect()?;
     let c = |k| col_str(&df, k);
@@ -190,12 +190,12 @@ struct Q {
     mesic: Option<String>,
 }
 
-fn month_start(s: Option<&str>) -> NaiveDate {
+pub(crate) fn month_start(s: Option<&str>) -> NaiveDate {
     s.and_then(|m| NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d").ok())
         .unwrap_or_else(|| Local::now().date_naive().with_day(1).unwrap())
 }
 
-fn add_months(d: NaiveDate, n: i32) -> NaiveDate {
+pub(crate) fn add_months(d: NaiveDate, n: i32) -> NaiveDate {
     let m = d.year() * 12 + d.month0() as i32 + n;
     NaiveDate::from_ymd_opt(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, 1).unwrap()
 }
