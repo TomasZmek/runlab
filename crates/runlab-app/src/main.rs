@@ -196,6 +196,11 @@ async fn activities(State(app): State<Shared>) -> Resp {
         Some(a) => format!("<h2>Aktivity</h2>{}", activities_table(&a, 300)),
         None => "<p>Zatím žádná data.</p>".into(),
     };
+    let body = if runlab_core::auth::may("activities:write") {
+        format!("<p><a href=\"/aktivity/nova\">+ Zapsat aktivitu ručně</a></p>{body}")
+    } else {
+        body
+    };
     Ok(app.page("Aktivity", body))
 }
 

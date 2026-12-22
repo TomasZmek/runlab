@@ -108,6 +108,10 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
         _ if path.starts_with("/joby/") => p("jobs:run"),
         _ if path.starts_with("/uzivatele") || path == "/audit" => p("users:manage"),
         _ if path.starts_with("/tokeny") => p("tokens:manage"),
+        _ if path.starts_with("/aktivity") => p(if read { "activities:read" } else { "activities:write" }),
+        _ if path == "/plan" || path.starts_with("/plan/") || path.starts_with("/zavody") => {
+            p(if read { "plan:read" } else { "plan:write" })
+        }
         _ if path.starts_with("/m/") => {
             let id = path[3..].split('/').next().unwrap_or("");
             Some(format!("{id}:{}", if read { "read" } else { "write" }))
@@ -1477,6 +1481,16 @@ mod tests {
         assert_eq!(po("/m/sheet").as_deref(), Some("sheet:write"));
         assert_eq!(g("/ucet"), None);
         assert_eq!(po("/neco").as_deref(), Some("data:write"));
+        assert_eq!(g("/aktivity/nova").as_deref(), Some("activities:read"));
+        assert_eq!(po("/aktivity/x/smazat").as_deref(), Some("activities:write"));
+        assert_eq!(g("/plan").as_deref(), Some("plan:read"));
+        assert_eq!(po("/plan/manual:1").as_deref(), Some("plan:write"));
+        assert_eq!(po("/zavody").as_deref(), Some("plan:write"));
+        assert_eq!(g("/planovac").as_deref(), None, "jen /plan a /plan/…");
+        // trenérka smí plán, ne aktivity; divák jen číst
+        assert!(Role::Coach.allows("plan:write") && !Role::Coach.allows("activities:write"));
+        assert!(Role::Viewer.allows("plan:read") && !Role::Viewer.allows("plan:write"));
+        assert!(Role::Athlete.allows("activities:write"));
     }
 
     #[test]
