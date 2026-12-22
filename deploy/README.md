@@ -20,7 +20,7 @@ Soubory: `docker-compose.yml` (neměnit) a `.env.example` (vzor nastavení).
 
 | Proměnná | Příklad | Význam |
 |---|---|---|
-| `RUNLAB_VERSION` | `v0.3.0` | verze obrazů; aktualizace = změnit a znovu nasadit |
+| `RUNLAB_VERSION` | `v0.4.0` | verze obrazů; aktualizace = změnit a znovu nasadit |
 | `GARMIN_API_KEY` | (tajné) | klíč mostu, aspoň 32 znaků, **stejný jako v n8n** |
 | `GARMIN_TOKENS_DIR` | `/volume1/docker/garmin-connect/tokens` | složka s Garmin tokenem |
 | `GARMINTOKENS` | `/data/tokens` | cesta k tokenu v kontejneru, měň jen podle starého kontejneru |

@@ -149,7 +149,7 @@ Oprávnění mají tvar `oblast:akce`. Role je pojmenovaný seznam oprávnění.
 | `coach` | čtení dat sportovce, zápis do plánu a komentářů (`plan:write`), žádná nastavení |
 | `viewer` | jen čtení |
 
-Moduly v manifestu deklarují svá oprávnění (např. `garmin:push-workout`, `sheet:import`, `costs:read`)
+Moduly v manifestu deklarují svá oprávnění (např. `garmin:push-workout`, `sheet:write`, `costs:read`)
 a každou routu i widget jimi označí. Jádro je kontroluje centrálně, modul si přihlášení neřeší sám.
 Vypnutý modul svá oprávnění nemá, odebrání modulu je z rolí odstraní.
 
@@ -214,7 +214,7 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 | Modul | Schopnosti | Externí závislost | Stav |
 |---|---|---|---|
 | `garmin-bridge` | ActivitySource, HealthSource, WorkoutTarget | Python most `garmin-connect` | aktivity a zdraví (#10), kola a časové řady (#17), zápis tréninků později |
-| `sheet` | PlanSource | Google tabulka (přes n8n push, později přímo Google API) | další na řadě |
+| `sheet` | PlanSource | Google tabulka (přes n8n push, později přímo Google API) | hotové (#19) |
 | `fit-import` | ActivitySource | nahraný FIT/GPX soubor | později, záloha bez Garminu |
 | `plan-parser` | PlanTransformer | – (deterministický parser zkratek) | později |
 | `plan-ai` | PlanTransformer | OpenAI / Anthropic / lokální model | později (dnes dělá n8n) |
@@ -234,7 +234,7 @@ se stejnými schopnostmi, zbytek aplikace se nemění.
 2. **Přístup:** uživatelé, role, přihlášení, první spuštění s jednorázovým kódem, API tokeny, audit.
    Od tohoto kroku je každá stránka a API za přihlášením.
 3. **Ruční zápis a kalendář plánu v jádru** – ověření, že jádro dává smysl bez modulů.
-4. **Modul `sheet`** (+ n8n workflow, které tabulku pošle s API tokenem s oprávněním `sheet:import`).
+4. **Modul `sheet`** (+ n8n workflow, které tabulku pošle s API tokenem s oprávněním `sheet:write`).
 5. **Pohledy** (`race-prep`, `progress`, `readiness`, `costs`) a `WorkoutTarget` v `garmin-bridge`
    jako náhrada Notion v toku plán → hodinky (viz ROADMAP).
 

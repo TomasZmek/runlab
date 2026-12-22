@@ -3,13 +3,14 @@ resolver = "2"
 members = ["crates/*", "modules/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 
 [workspace.dependencies]
 runlab-core = { path = "crates/runlab-core" }
 runlab-mod-garmin-bridge = { path = "modules/garmin-bridge" }
 runlab-mod-activity-map = { path = "modules/activity-map" }
+runlab-mod-sheet = { path = "modules/sheet" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
