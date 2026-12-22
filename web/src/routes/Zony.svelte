@@ -116,7 +116,8 @@
 <header class="head">
   <div>
     <h1>Tepové zóny</h1>
-    <p class="muted">Zóny z laktátového testu. Každá aktivita se počítá podle zón platných v její den; bez testu po 10 % z maximálního tepu.</p>
+    <p class="muted">Zóny z laktátového testu. Každá aktivita se počítá podle zón platných v její den: čas v zónách v detailu aktivity,
+      tempo v aerobním pásmu (Z2) ve Výkonnosti a max. tep pro zátěž v Regeneraci. Bez testu po 10 % z maximálního tepu.</p>
   </div>
 </header>
 
