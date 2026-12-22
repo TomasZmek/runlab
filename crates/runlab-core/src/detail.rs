@@ -1,4 +1,5 @@
-//! Výpočty pro detail aktivity (#17): maximální tep, čas v tepových zónách a vyhlazení časových řad.
+//! Výpočty pro detail aktivity (#17): záložní maximální tep, zóny po procentech a vyhlazení časových řad
+//! (zóny ke dni včetně laktátového testu jsou v `zones`).
 //! Vše z kanonických dat, takže funguje pro každý zdroj, který je dodá; data vrací `activity_api`.
 use crate::{
     runtime::Runtime,
@@ -33,20 +34,6 @@ pub fn max_hr(rt: &Runtime) -> (f64, &'static str) {
     }
 }
 
-/// Sekundy v jednotlivých zónách z časové řady (`t`, `hr`); vzorek trvá do dalšího (max 30 s).
-pub fn zone_seconds(t: &[Option<f64>], hr: &[Option<f64>], hr_max: f64) -> [f64; 5] {
-    let mut out = [0.0; 5];
-    for i in 0..t.len().saturating_sub(1) {
-        let (Some(a), Some(b), Some(h)) = (t[i], t[i + 1], hr.get(i).copied().flatten()) else { continue };
-        let dt = (b - a).clamp(0.0, 30.0);
-        let p = h / hr_max;
-        if let Some(z) = ZONES.iter().position(|(lo, hi)| p >= *lo && p < *hi) {
-            out[z] += dt;
-        }
-    }
-    out
-}
-
 /// Klouzavý průměr přes okno `secs` sekund (podle `t`); chybějící hodnoty se přeskočí.
 pub fn smooth(t: &[Option<f64>], y: &[Option<f64>], secs: f64) -> Vec<Option<f64>> {
     let (mut lo, mut sum, mut n) = (0usize, 0.0, 0usize);
@@ -76,17 +63,6 @@ mod tests {
         schema::ACTIVITY_STREAMS,
         store::{tests::TempDir, Store},
     };
-
-    #[test]
-    fn zony() {
-        let t: Vec<Option<f64>> = (0..5).map(|i| Some(i as f64 * 10.0)).collect();
-        let hr = vec![Some(100.0), Some(130.0), Some(150.0), Some(185.0), Some(190.0)];
-        let z = zone_seconds(&t, &hr, 200.0);
-        assert_eq!(z, [10.0, 10.0, 10.0, 0.0, 10.0]);
-        // díra v datech se počítá nejvýš 30 s
-        let z = zone_seconds(&[Some(0.0), Some(600.0)], &[Some(150.0), None], 200.0);
-        assert_eq!(z[2], 30.0);
-    }
 
     #[test]
     fn vyhlazeni() {

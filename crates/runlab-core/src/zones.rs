@@ -113,15 +113,67 @@ pub fn list(rt: &Runtime) -> Result<Vec<(String, ZoneSet)>> {
     Ok(out)
 }
 
-/// Zóny platné v daný den (`YYYY-MM-DD`): poslední test s `valid_from` ≤ den, jinak % z max. tepu.
-pub fn for_date(rt: &Runtime, date: &str) -> Resolved {
-    if let Some((vf, z)) = list(rt).ok().and_then(|l| l.into_iter().find(|(vf, _)| vf.as_str() <= date)) {
-        let bounds = (0..5).map(|i| (z.from[i], if i < 4 { Some(z.from[i + 1]) } else { z.max })).collect();
-        return Resolved { bounds, source: format!("laktátový test od {vf}"), kind: "test", lt1: z.lt1, lt2: z.lt2 };
+/// Tepové údaje v čase: uložené testy a záložní max. tep. Jedno místo, odkud jádro i moduly berou
+/// zóny, max. tep a aerobní pásmo pro konkrétní den (načte se jednou, dotazuje se po dnech).
+pub struct Timeline {
+    /// Testy, nejnovější první.
+    tests: Vec<(String, ZoneSet)>,
+    /// Max. tep bez testu (nebo u testu bez max.): profil, jinak nejvyšší naměřený, jinak 190.
+    fallback: (f64, &'static str),
+}
+
+/// Aerobní pásmo tepu pro „tempo na stejném tepu“: `lo` ≤ tep < `hi`.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Band {
+    pub lo: f64,
+    pub hi: f64,
+    /// Lidský popis, např. „Z2 z laktátového testu od 2026-10-01“.
+    pub source: String,
+}
+
+impl Timeline {
+    pub fn load(rt: &Runtime) -> Self {
+        Timeline { tests: list(rt).unwrap_or_default(), fallback: max_hr(rt) }
     }
-    let (m, src) = max_hr(rt);
-    let bounds = ZONES.iter().map(|(lo, hi)| ((lo * m).round(), Some((hi.min(1.0) * m).round()))).collect();
-    Resolved { bounds, source: format!("po 10 % z max. tepu {m:.0} ({src})"), kind: "percent", lt1: None, lt2: None }
+
+    fn test_at(&self, date: &str) -> Option<&(String, ZoneSet)> {
+        self.tests.iter().find(|(vf, _)| vf.as_str() <= date)
+    }
+
+    /// Zóny platné v daný den (`YYYY-MM-DD`): poslední test s `valid_from` ≤ den, jinak % z max. tepu.
+    pub fn zones(&self, date: &str) -> Resolved {
+        if let Some((vf, z)) = self.test_at(date) {
+            let bounds = (0..5).map(|i| (z.from[i], if i < 4 { Some(z.from[i + 1]) } else { z.max })).collect();
+            return Resolved { bounds, source: format!("laktátový test od {vf}"), kind: "test", lt1: z.lt1, lt2: z.lt2 };
+        }
+        let (m, src) = self.fallback;
+        let bounds = ZONES.iter().map(|(lo, hi)| ((lo * m).round(), Some((hi.min(1.0) * m).round()))).collect();
+        Resolved { bounds, source: format!("po 10 % z max. tepu {m:.0} ({src})"), kind: "percent", lt1: None, lt2: None }
+    }
+
+    /// Max. tep v daný den a jeho původ: z testu, pokud ho test uvádí, jinak záložní.
+    pub fn max_hr(&self, date: &str) -> (f64, String) {
+        match self.test_at(date) {
+            Some((vf, ZoneSet { max: Some(m), .. })) => (*m, format!("laktátový test od {vf}")),
+            _ => (self.fallback.0, self.fallback.1.to_string()),
+        }
+    }
+
+    /// Aerobní pásmo v daný den: Z2 z testu (pod aerobním prahem), bez testu 70–80 % max. tepu.
+    pub fn aerobic(&self, date: &str) -> Band {
+        match self.test_at(date) {
+            Some((vf, z)) => Band { lo: z.from[1], hi: z.from[2], source: format!("Z2 z laktátového testu od {vf}") },
+            None => {
+                let (m, src) = self.fallback;
+                Band { lo: (0.7 * m).round(), hi: (0.8 * m).round(), source: format!("70–80 % z max. tepu {m:.0} ({src})") }
+            }
+        }
+    }
+}
+
+/// Zóny platné v daný den; pro víc dní najednou použij [`Timeline`].
+pub fn for_date(rt: &Runtime, date: &str) -> Resolved {
+    Timeline::load(rt).zones(date)
 }
 
 /// Index zóny pro tep (`None` pod Z1). Horní hranice Z5 se neuplatní: tep nad maximem je pořád Z5.
@@ -283,7 +335,7 @@ mod tests {
         assert_eq!((r.kind, r.bounds[0]), ("percent", (95.0, Some(114.0))));
 
         save(&rt, "2026-03-01", &set([110.0, 140.0, 155.0, 168.0, 178.0])).unwrap();
-        save(&rt, "2026-09-01", &set([115.0, 145.0, 158.0, 170.0, 180.0])).unwrap();
+        save(&rt, "2026-09-01", &ZoneSet { max: None, ..set([115.0, 145.0, 158.0, 170.0, 180.0]) }).unwrap();
         assert!(save(&rt, "2026-9-1", &set([115.0, 145.0, 158.0, 170.0, 180.0])).is_err());
         assert_eq!(list(&rt).unwrap().len(), 2);
 
@@ -299,6 +351,15 @@ mod tests {
         let t = [Some(0.0), Some(10.0), Some(20.0), Some(100.0), Some(110.0)];
         let hr = [Some(100.0), Some(145.0), Some(180.0), Some(150.0), None];
         assert_eq!(seconds(&t, &hr, b), [0.0, 20.0, 0.0, 0.0, 30.0], "pod Z1 se nepočítá, mezera nad 30 s se zkrátí");
+
+        let tl = Timeline::load(&rt);
+        assert_eq!(tl.max_hr("2026-05-01"), (195.0, "laktátový test od 2026-03-01".to_string()), "max z testu");
+        assert_eq!(tl.max_hr("2026-02-01").0, 190.0, "před testem záložní");
+        assert_eq!(tl.max_hr("2026-09-02").1, "výchozí odhad", "test bez max.");
+        let a = tl.aerobic("2026-05-01");
+        assert_eq!((a.lo, a.hi), (140.0, 155.0), "Z2 z testu");
+        let a = tl.aerobic("2026-01-01");
+        assert_eq!((a.lo, a.hi), (133.0, 152.0), "bez testu 70–80 % z 190");
 
         assert!(remove(&rt, "2026-09-01").unwrap());
         assert!(!remove(&rt, "2026-09-01").unwrap());

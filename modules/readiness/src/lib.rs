@@ -1,7 +1,8 @@
 //! Modul `readiness` (#25): zátěž a regenerace.
 //!
 //! Jen pohled nad aktivitami, denním zdravím a plánem. Zátěž aktivity je TRIMP podle Banistera
-//! z průměrného tepu (klidový tep z `health_daily`, maximální z profilu nebo nejvyšší naměřený);
+//! z průměrného tepu (klidový tep z `health_daily`, maximální z laktátového testu platného v den
+//! aktivity, jinak z profilu nebo nejvyšší naměřený, viz `runlab_core::zones::Timeline`);
 //! aktivita bez tepu se počítá podle délky jako lehká. Akutní zátěž = průměr 7 dní, chronická = 28 dní,
 //! jejich poměr (ACWR) ukazuje, jestli zátěž neroste příliš rychle. Regeneraci ukazují 7denní průměry
 //! HRV, klidového tepu a spánku proti 28dennímu základu.
@@ -14,13 +15,13 @@ use axum::{
     Router,
 };
 use chrono::{Duration, Local, NaiveDate};
-use polars::prelude::*;
 use runlab_core::{
     health::by_trust,
     module::{Capability, Card, Manifest, Module, NavEntry},
     runtime::Runtime,
-    schema::{ACTIVITIES, HEALTH_DAILY, PLAN_ENTRIES, PROFILE},
+    schema::{ACTIVITIES, HEALTH_DAILY, PLAN_ENTRIES},
     web::{col_f64, col_str},
+    zones::Timeline,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -58,11 +59,11 @@ pub fn trimp(duration_s: f64, avg_hr: Option<f64>, rest: f64, max: f64) -> f64 {
 /// Aktivita pro výpočet zátěže: datum, délka v sekundách, průměrný tep.
 pub type Act = (NaiveDate, f64, Option<f64>);
 
-/// Denní zátěž: datum → součet TRIMP.
-pub fn daily_load(acts: &[Act], rest: f64, max: f64) -> BTreeMap<NaiveDate, f64> {
+/// Denní zátěž: datum → součet TRIMP; `max` dává max. tep platný v den aktivity.
+pub fn daily_load(acts: &[Act], rest: f64, max: impl Fn(NaiveDate) -> f64) -> BTreeMap<NaiveDate, f64> {
     let mut out = BTreeMap::new();
     for (d, dur, hr) in acts {
-        *out.entry(*d).or_insert(0.0) += trimp(*dur, *hr, rest, max);
+        *out.entry(*d).or_insert(0.0) += trimp(*dur, *hr, rest, max(*d));
     }
     out
 }
@@ -111,25 +112,10 @@ pub fn health(rt: &Runtime) -> Result<BTreeMap<&'static str, BTreeMap<NaiveDate,
     Ok(out)
 }
 
-fn activities(rt: &Runtime) -> Result<(Vec<Act>, f64)> {
-    let Some(df) = rt.store.read(&ACTIVITIES)? else { return Ok((vec![], 0.0)) };
-    let (d, dur, hr, mx) = (col_str(&df, "date"), col_f64(&df, "duration_s"), col_f64(&df, "avg_hr"), col_f64(&df, "max_hr"));
-    let measured_max = mx.iter().flatten().cloned().filter(|v| *v < 230.0).fold(0.0, f64::max);
-    let acts = (0..df.height()).filter_map(|i| Some((date(&d[i])?, dur[i].filter(|v| *v > 0.0)?, hr[i].filter(|v| *v > 30.0)))).collect();
-    Ok((acts, measured_max))
-}
-
-fn profile_max_hr(rt: &Runtime) -> Option<f64> {
-    let df = rt
-        .store
-        .read(&PROFILE)
-        .ok()??
-        .lazy()
-        .filter(col("key").eq(lit("max_hr")))
-        .sort(["valid_from"], Default::default())
-        .collect()
-        .ok()?;
-    col_str(&df, "value_json").last()?.trim().parse::<f64>().ok().filter(|v| *v > 100.0)
+fn activities(rt: &Runtime) -> Result<Vec<Act>> {
+    let Some(df) = rt.store.read(&ACTIVITIES)? else { return Ok(vec![]) };
+    let (d, dur, hr) = (col_str(&df, "date"), col_f64(&df, "duration_s"), col_f64(&df, "avg_hr"));
+    Ok((0..df.height()).filter_map(|i| Some((date(&d[i])?, dur[i].filter(|v| *v > 0.0)?, hr[i].filter(|v| *v > 30.0)))).collect())
 }
 
 fn plan_text(rt: &Runtime, day: NaiveDate) -> Vec<String> {
@@ -149,16 +135,18 @@ pub struct Status {
     pub load: BTreeMap<NaiveDate, f64>,
     pub health: BTreeMap<&'static str, BTreeMap<NaiveDate, f64>>,
     pub rest: f64,
-    pub max: f64,
+    /// Max. tep platný dnes a jeho původ.
+    pub max: (f64, String),
 }
 
 pub fn status(rt: &Runtime, today: NaiveDate) -> Result<Status> {
     let h = health(rt)?;
-    let (acts, measured_max) = activities(rt)?;
+    let acts = activities(rt)?;
     let rhr = h.get("rhr").cloned().unwrap_or_default();
     let rest = avg(&rhr, today, 28).unwrap_or(55.0);
-    let max = profile_max_hr(rt).unwrap_or(if measured_max > 100.0 { measured_max } else { 190.0 });
-    let load = daily_load(&acts, rest, max);
+    let tl = Timeline::load(rt);
+    let load = daily_load(&acts, rest, |d| tl.max_hr(&d.to_string()).0);
+    let max = tl.max_hr(&today.to_string());
     let pair = |k: &str, scale: f64| {
         let s = h.get(k).cloned().unwrap_or_default();
         (avg(&s, today, 7).map(|v| v * scale), avg(&s, today, 28).map(|v| v * scale))
@@ -227,6 +215,8 @@ pub struct Data {
     pub days: Vec<DayData>,
     pub rest_hr: f64,
     pub max_hr: f64,
+    /// Odkud je max. tep (např. „laktátový test od 2026-10-01“).
+    pub max_hr_source: String,
 }
 
 pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
@@ -269,7 +259,8 @@ pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
         ],
         days,
         rest_hr: s.rest,
-        max_hr: s.max,
+        max_hr: s.max.0,
+        max_hr_source: s.max.1,
     })
 }
 
@@ -317,6 +308,7 @@ impl Module for Readiness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use polars::prelude::*;
     use runlab_core::store::Store;
 
     fn d(day: i64) -> NaiveDate {
@@ -358,7 +350,7 @@ mod tests {
             load: BTreeMap::new(),
             health: BTreeMap::new(),
             rest: 50.0,
-            max: 190.0,
+            max: (190.0, String::new()),
         };
         assert!(advice(&s).unwrap().starts_with("Regenerace zaostává (HRV"));
         s.hrv = (Some(58.0), Some(60.0));
@@ -400,11 +392,36 @@ mod tests {
         assert_eq!(d.days.last().unwrap().date, today.to_string());
         assert_eq!(d.metrics[0].week, Some(40.0));
         assert_eq!(s.rest, 50.0);
-        assert_eq!(s.max, 185.0, "nejvyšší naměřený, profil chybí");
+        assert_eq!(s.max, (185.0, "nejvyšší naměřený".to_string()), "bez testu a profilu");
         assert!((s.acwr.unwrap() - 1.0).abs() < 1e-9, "stejná zátěž každý den");
         assert_eq!(s.hrv.0, Some(40.0));
         assert!(s.hrv.1.unwrap() < 60.0 && s.hrv.1.unwrap() > 40.0);
         assert_eq!(s.sleep_h.0, Some(7.5));
         assert!(advice(&s).unwrap().starts_with("Regenerace zaostává (HRV"));
+    }
+
+    #[test]
+    fn max_tep_z_testu_podle_dne() {
+        let dir = std::env::temp_dir().join(format!("runlab-readiness-lt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = Runtime::with_env(Store::open(&dir).unwrap(), vec![Arc::new(Readiness)], Box::new(|_| None)).unwrap();
+        let dates: Vec<String> = (0..10).map(|i| d(i).to_string()).collect();
+        let n = dates.len();
+        rt.store
+            .upsert(
+                &ACTIVITIES,
+                df!("id" => (0..n).map(|i| format!("a{i}")).collect::<Vec<_>>(), "athlete_id" => vec![1i64; n],
+                    "source" => vec!["manual"; n], "date" => dates, "type" => vec!["running"; n],
+                    "duration_s" => vec![3600.0; n], "avg_hr" => vec![Some(150.0); n], "max_hr" => vec![Some(180.0); n])
+                .unwrap(),
+            )
+            .unwrap();
+        let z = runlab_core::zones::ZoneSet { from: [110.0, 130.0, 145.0, 160.0, 170.0], max: Some(195.0), ..Default::default() };
+        runlab_core::zones::save(&rt, &d(5).to_string(), &z).unwrap();
+        let s = status(&rt, d(9)).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(s.max, (195.0, format!("laktátový test od {}", d(5))));
+        assert!(s.load[&d(6)] < s.load[&d(4)], "po testu vyšší max. tep → stejný tep je menší zátěž");
+        assert_eq!(s.load[&d(4)], s.load[&d(0)], "před testem naměřené maximum");
     }
 }

@@ -2,6 +2,7 @@
   import { get } from '../../lib/api';
   import { num, clock, dm, monthShort } from '../../lib/format';
   import TrendChart from '../../components/TrendChart.svelte';
+  import { link } from '../../lib/router.svelte';
 
   type Prediction = { label: string; now_s: number | null; then_s: number | null; pb: string | null; coach_pace: string | null; history: [string, number][] };
   type Month = { month: string; km: number; long_runs: number; longest_km: number; aerobic_pace: number | null };
@@ -10,8 +11,8 @@
     vo2max: number | null;
     vo2max_3m: number | null;
     vo2_history: [string, number][];
-    aerobic_band: [number, number];
-    max_hr: number;
+    aerobic_band: { lo: number; hi: number; source: string };
+    band_changed: boolean;
     long_km: number;
     months: Month[];
   };
@@ -75,7 +76,9 @@
       <h2>Tempo při stejném tepu</h2>
       <TrendChart label="Tempo v aerobním pásmu" points={d.months.map((m) => ({ x: m.month, y: m.aerobic_pace }))} fmt={clock} xfmt={monthShort} invert color="var(--info)" />
       <p class="muted small">
-        Průměrné tempo běhů s tepem {num(d.aerobic_band[0])}–{num(d.aerobic_band[1])} (70–80 % maxima {num(d.max_hr)}). Rychlejší tempo při stejném tepu = lepší aerobní kondice.
+        Průměrné tempo běhů s průměrným tepem {num(d.aerobic_band.lo)}–{num(d.aerobic_band.hi - 1)} ({d.aerobic_band.source}).
+        {#if d.band_changed}Každý běh se počítá podle zón platných v jeho den.{/if}
+        Rychlejší tempo při stejném tepu = lepší aerobní kondice. <a href="/app/zony" onclick={link}>Zóny</a>
       </p>
     </div>
     <div class="card">
