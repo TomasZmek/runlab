@@ -54,7 +54,16 @@
     });
     return d;
   });
-  const grid = $derived([0.1, 0.5, 0.9].map((t) => range.lo + (range.hi - range.lo) * t));
+  // kulaté hodnoty osy: krok 1, 2, 2,5 nebo 5 × 10^n, asi 3–4 čáry
+  const grid = $derived.by(() => {
+    const span = range.hi - range.lo;
+    const raw = span / 3;
+    const mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => span / s <= 4) ?? 10 * mag;
+    const out: number[] = [];
+    for (let v = Math.ceil(range.lo / step) * step; v <= range.hi + 1e-9; v += step) out.push(+v.toFixed(10));
+    return out.length ? out : [range.lo];
+  });
   const every = $derived(Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 70)))));
   const tip = $derived(hover == null ? null : points[hover]);
   const barW = $derived(Math.max(2, Math.min(28, slot * 0.7)));
