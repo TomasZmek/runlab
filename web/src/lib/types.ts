@@ -52,6 +52,8 @@ export type ActivityList = {
   pages: number;
   totals: { count: number; distance_m: number; duration_s: number; elevation_m: number };
   groups: string[];
+  types: { id: string; label: string }[];
+  can_write: boolean;
 };
 
 export type Lap = {
@@ -84,4 +86,44 @@ export type ActivityDetail = {
   zones: { max_hr: number; max_hr_source: string; bounds: [number, number][]; seconds: number[] } | null;
   streams: Streams | null;
   modules: { 'activity-map'?: MapInfo } & Record<string, unknown>;
+};
+
+// ---------- kalendář ----------
+
+export type CalPlan = {
+  id: string;
+  text: string;
+  status: string;
+  state: 'done' | 'missed' | 'skipped' | 'rest' | 'planned';
+  kind: string;
+  manual: boolean;
+  activity: string | null;
+  auto: boolean;
+  rpe: number | null;
+  feeling: string | null;
+};
+export type CalAct = { id: string; name: string; type: string; group: string; km: number | null; paired: boolean };
+export type CalDay = {
+  date: string;
+  in_month: boolean;
+  block: { id: string; kind: string; label: string; note: string } | null;
+  races: string[];
+  plans: CalPlan[];
+  acts: CalAct[];
+};
+export type CalWeek = { week: string; days: CalDay[]; km: number; planned: number; done: number };
+export type CalBlock = { id: string; start: string; end: string; kind: string; label: string; note: string; manual: boolean };
+export type CalMonth = {
+  month: string;
+  prev: string;
+  next: string;
+  today: string;
+  weeks: CalWeek[];
+  blocks: CalBlock[];
+  can_write: boolean;
+  block_kinds: [string, string][];
+  plan_status: [string, string][];
+  km: number;
+  planned: number;
+  done: number;
 };

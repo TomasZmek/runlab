@@ -2,18 +2,18 @@ use anyhow::Result;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    response::{Html, Json},
+    response::Json,
     routing::get,
     Router,
 };
 use polars::prelude::*;
 use runlab_core::{
-    activities, health,
+    activities,
     module::Module,
     runtime::Runtime,
-    schema::{ACTIVITIES, HEALTH_DAILY},
+    schema::ACTIVITIES,
     store::Store,
-    web::{bars_svg, col_f64, col_str, esc, hms, num, pace},
+    web::{col_f64, col_str},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -58,10 +58,6 @@ impl App {
         self.rt.trust()
     }
 
-    fn page(&self, title: &str, body: String) -> Html<String> {
-        self.rt.page(title, body)
-    }
-
     /// Aktivity bez duplicit z více zdrojů.
     fn activities(&self) -> anyhow::Result<Option<DataFrame>> {
         Ok(match self.store().read(&ACTIVITIES)? {
@@ -69,152 +65,10 @@ impl App {
             None => None,
         })
     }
-
-    /// Denní zdraví, jeden zdroj na den.
-    fn health(&self) -> anyhow::Result<Option<DataFrame>> {
-        Ok(match self.store().read(&HEALTH_DAILY)? {
-            Some(df) => Some(health::by_trust(&df, &strs(&self.trust()))?),
-            None => None,
-        })
-    }
 }
 
-fn activities_table(df: &DataFrame, limit: usize) -> String {
-    let df = df
-        .clone()
-        .lazy()
-        .sort(["start"], SortMultipleOptions::default().with_order_descending(true))
-        .limit(limit as u32)
-        .collect()
-        .unwrap_or_default();
-    let (id, start, name, typ) = (col_str(&df, "id"), col_str(&df, "start"), col_str(&df, "name"), col_str(&df, "type"));
-    let (dist, dur, spd, hr, elev) = (
-        col_f64(&df, "distance_m"),
-        col_f64(&df, "duration_s"),
-        col_f64(&df, "avg_speed"),
-        col_f64(&df, "avg_hr"),
-        col_f64(&df, "elevation_m"),
-    );
-    let mut t = String::from(
-        "<table><tr><th>Datum</th><th class=\"l\">Název</th><th class=\"l\">Typ</th><th>km</th><th>čas</th><th>tempo</th><th>tep</th><th>↑ m</th></tr>",
-    );
-    for i in 0..df.height() {
-        t += &format!(
-            "<tr><td>{}</td><td class=\"l\"><a href=\"/aktivity/{}\">{}</a></td><td class=\"l mut\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            esc(start[i].get(..16).unwrap_or(&start[i])),
-            esc(&id[i]),
-            esc(if name[i].is_empty() { "(bez názvu)" } else { &name[i] }),
-            esc(&typ[i]),
-            num(dist[i].map(|d| d / 1000.0), 2),
-            hms(dur[i]),
-            pace(spd[i]),
-            num(hr[i], 0),
-            num(elev[i], 0)
-        );
-    }
-    t + "</table>"
-}
-
-type Resp = Result<Html<String>, (StatusCode, String)>;
 fn ise<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-}
-
-// ---------- routy ----------
-async fn index(State(app): State<Shared>) -> Resp {
-    let Some(acts) = app.activities().map_err(ise)? else {
-        return Ok(app.page("Přehled", "<p>Zatím žádná data. Klikni na Synchronizovat.</p>".into()));
-    };
-    let weeks = activities::volume(&acts, "week").map_err(ise)?;
-    let months = activities::volume(&acts, "month").map_err(ise)?;
-    let take = |df: &DataFrame, n: usize| {
-        let h = df.height();
-        df.slice(h.saturating_sub(n) as i64, n)
-    };
-    let w = take(&weeks, 16);
-    let wl = col_str(&w, "week");
-    let wk = col_f64(&w, "km");
-
-    let mut body = String::from("<h2>Týdenní objem (km, posledních 16 týdnů)</h2>");
-    body += &bars_svg(&wl, &wk);
-
-    body += "<h2>Měsíce</h2><table><tr><th>Měsíc</th><th>km</th><th>hodiny</th><th>běhy</th><th>prům. tep</th><th>nejdelší km</th></tr>";
-    let m = take(&months, 12);
-    let (ml, mk, mh, mr, ma, mlong) = (
-        col_str(&m, "month"),
-        col_f64(&m, "km"),
-        col_f64(&m, "hours"),
-        col_f64(&m, "runs"),
-        col_f64(&m, "avg_hr"),
-        col_f64(&m, "longest_m"),
-    );
-    for i in (0..m.height()).rev() {
-        body += &format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            esc(&ml[i]),
-            num(mk[i], 1),
-            num(mh[i], 1),
-            num(mr[i], 0),
-            num(ma[i], 0),
-            num(mlong[i].map(|x| x / 1000.0), 1)
-        );
-    }
-    body += "</table>";
-
-    if let Some(wel) = app.health().map_err(ise)? {
-        let wel = wel
-            .lazy()
-            .sort(["date"], SortMultipleOptions::default().with_order_descending(true))
-            .limit(14)
-            .collect()
-            .map_err(ise)?;
-        let d = col_str(&wel, "date");
-        let (hrv, rhr, sl, sc, rd, bmax, bmin) = (
-            col_f64(&wel, "hrv_avg"),
-            col_f64(&wel, "rhr"),
-            col_f64(&wel, "sleep_s"),
-            col_f64(&wel, "sleep_score"),
-            col_f64(&wel, "readiness"),
-            col_f64(&wel, "bb_max"),
-            col_f64(&wel, "bb_min"),
-        );
-        body += "<h2>Zdraví a regenerace</h2><table><tr><th>Den</th><th>HRV</th><th>klid. tep</th><th>spánek</th><th>skóre</th><th>připravenost</th><th>body battery</th></tr>";
-        for i in 0..wel.height() {
-            body += &format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}–{}</td></tr>",
-                esc(&d[i]),
-                num(hrv[i], 0),
-                num(rhr[i], 0),
-                hms(sl[i]),
-                num(sc[i], 0),
-                num(rd[i], 0),
-                num(bmin[i], 0),
-                num(bmax[i], 0)
-            );
-        }
-        body += "</table>";
-    }
-
-    for w in app.rt.widgets() {
-        body += &format!("<h2>{}</h2>{}", esc(&w.title), w.html);
-    }
-
-    body += "<h2>Poslední aktivity</h2>";
-    body += &activities_table(&acts, 10);
-    Ok(app.page("Přehled", body))
-}
-
-async fn activities(State(app): State<Shared>) -> Resp {
-    let body = match app.activities().map_err(ise)? {
-        Some(a) => format!("<h2>Aktivity</h2>{}", activities_table(&a, 300)),
-        None => "<p>Zatím žádná data.</p>".into(),
-    };
-    let body = if runlab_core::auth::may("activities:write") {
-        format!("<p><a href=\"/aktivity/nova\">+ Zapsat aktivitu ručně</a></p>{body}")
-    } else {
-        body
-    };
-    Ok(app.page("Aktivity", body))
 }
 
 #[derive(Deserialize)]
@@ -318,17 +172,15 @@ async fn serve() -> Result<()> {
     runlab_core::jobs::start(&app.rt);
 
     let router = Router::new()
-        .route("/", get(index))
-        .route("/activities", get(activities))
         .route("/api/volume", get(api_volume))
         .route("/health", get(|| async { "ok" }))
         .with_state(app.clone())
         .merge(app.rt.router())
-        // nová webová aplikace pod /app a její JSON API (#75)
-        .merge(runlab_core::api::router(app.rt.clone(), web_dir(&env)));
+        // webová aplikace pod /app a její JSON API (#75); staré adresy stránek do ní přesměrují (#81)
+        .merge(runlab_core::api::router(app.rt.clone(), web_dir(&env)))
+        .layer(axum::middleware::from_fn(runlab_core::api::legacy_redirect));
     // celá aplikace za přihlášením (jen /health, /login a /prvni-spusteni jsou veřejné)
-    let rt = app.rt.clone();
-    let router = runlab_core::auth::protect(auth, Arc::new(move |t: &str, b: String| rt.page(t, b)), router);
+    let router = runlab_core::auth::protect(auth, router);
     let addr = env.get("BIND").cloned().unwrap_or_else(|| "0.0.0.0:8080".into());
     tracing::info!("poslouchám na {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;

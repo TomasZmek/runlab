@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { get, ApiError } from '../lib/api';
-  import { link } from '../lib/router.svelte';
+  import { get, del, ApiError } from '../lib/api';
+  import { link, navigate } from '../lib/router.svelte';
   import { km, pace, duration, num, clock } from '../lib/format';
   import { icons, label } from '../lib/activity';
   import type { ActivityDetail } from '../lib/types';
@@ -26,6 +26,16 @@
   });
 
   const a = $derived(d?.activity);
+  let delError = $state('');
+  async function remove() {
+    if (!a || !confirm('Smazat tuto ručně zapsanou aktivitu?')) return;
+    try {
+      await del('/api/v1/aktivity/' + encodeURIComponent(String(a.id)));
+      navigate('/aktivity');
+    } catch (e) {
+      delError = (e as Error).message;
+    }
+  }
   const n = (k: string) => (a && typeof a[k] === 'number' ? (a[k] as number) : null);
   const run = $derived(a?.group === 'beh' || a?.group === 'chuze');
   const speed = (v: number | null) => (v == null ? '–' : run ? pace(v) : num(v * 3.6, 1));
@@ -160,7 +170,13 @@
     {/if}
   </div>
 
-  <p class="legacy"><a href="/aktivity/{encodeURIComponent(a.id)}">Původní stránka aktivity</a></p>
+  {#if a.source === 'manual'}
+    <p class="legacy">
+      Ručně zapsaná aktivita.
+      <button class="btn btn-danger sm" onclick={remove}>Smazat</button>
+      {#if delError}<span class="msg-err">{delError}</span>{/if}
+    </p>
+  {/if}
 {/if}
 
 <style>
@@ -274,7 +290,7 @@
   }
   .cols {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
     gap: var(--gap);
     align-items: start;
   }
@@ -368,8 +384,15 @@
     margin-top: 24px;
     font-size: 0.8125rem;
   }
-  .legacy a {
+  .legacy {
+    display: flex;
+    gap: 10px;
+    align-items: center;
     color: var(--muted);
+  }
+  .sm {
+    font-size: 0.8125rem;
+    padding: 5px 10px;
   }
   .sk {
     border-radius: var(--radius);

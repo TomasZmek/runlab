@@ -107,14 +107,6 @@ impl ModuleConfig {
     }
 }
 
-/// Widget na přehled; HTML vyrábí modul, jádro ho jen vloží.
-pub struct Widget {
-    pub title: String,
-    pub html: String,
-    /// Oprávnění potřebné k zobrazení (např. `costs:read`); `None` = každý přihlášený.
-    pub permission: Option<&'static str>,
-}
-
 /// Karta s jedním číslem pro přehled webové aplikace (`GET /api/v1/prehled`).
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct Card {
@@ -154,11 +146,6 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
-    /// Widgety na přehled (volá se jen u zapnutého modulu).
-    fn widgets(&self, _rt: &Runtime) -> Vec<Widget> {
-        vec![]
-    }
-
     /// Karty s čísly na přehled webové aplikace (volá se jen u zapnutého modulu).
     fn cards(&self, _rt: &Runtime) -> Vec<Card> {
         vec![]
@@ -168,12 +155,6 @@ pub trait Module: Send + Sync + 'static {
     /// `None` = modul k aktivitě nic nemá. Volá se jen u zapnutého modulu.
     fn activity_data(&self, _rt: &Runtime, _activity_id: &str) -> Option<serde_json::Value> {
         None
-    }
-
-    /// Panely v detailu aktivity `/aktivity/{id}` (mapa, analýzy…); volá se jen u zapnutého modulu.
-    /// HTML vkládá jádro tak, jak je: modul musí escapovat vše, co nepochází od něj.
-    fn activity_panels(&self, _rt: &Runtime, _activity_id: &str) -> Vec<Widget> {
-        vec![]
     }
 
     /// Periodické úlohy (sync apod.); plánovač je spouští jen u zapnutého modulu.

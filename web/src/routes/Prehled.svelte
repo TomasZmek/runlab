@@ -163,7 +163,7 @@
       {/each}
       {#if data.next_race}
         {const r = $derived(data.next_race)}
-        <a class="card kpi link" href="/zavody">
+        <a class="card kpi link" href="/app/zavody" onclick={link}>
           <span class="k-label">{r.name}</span>
           <span class="k-value num">{r.days} <small>{plural(r.days, ['den', 'dny', 'dní'])}</small></span>
           <span class="k-note"
@@ -178,7 +178,7 @@
     <section class="card" aria-label="Týden">
       <div class="sec-head">
         <h2>Plán a skutečnost</h2>
-        <a href="/kalendar" class="more">Kalendář</a>
+        <a href="/app/kalendar" class="more" onclick={link}>Kalendář</a>
       </div>
       <div class="week">
         {#each data.week.days as d (d.date)}

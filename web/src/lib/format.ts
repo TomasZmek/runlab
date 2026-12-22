@@ -3,7 +3,8 @@
 const nf = (d: number) => new Intl.NumberFormat('cs-CZ', { minimumFractionDigits: d, maximumFractionDigits: d });
 
 export function num(v: number | null | undefined, digits = 0): string {
-  return v == null || !isFinite(v) ? '–' : nf(digits).format(v);
+  // + 0 převede -0 na 0, ať se neukazuje „-0“
+  return v == null || !isFinite(v) ? '–' : nf(digits).format(v + 0);
 }
 
 export function km(meters: number | null | undefined, digits = 1): string {
@@ -66,4 +67,15 @@ export function plural(n: number, [one, few, many]: [string, string, string]): s
 /** Změna v procentech se znaménkem („+4 %“), nebo null. */
 export function change(now: number | null | undefined, base: number | null | undefined): number | null {
   return now == null || !base ? null : ((now - base) / base) * 100;
+}
+
+/** Krátké datum z ISO: „22. 12.“ */
+export function dm(iso: string): string {
+  return `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}.`;
+}
+
+/** Měsíc z „YYYY-MM“: „pro 26“ */
+export function monthShort(ym: string): string {
+  const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1);
+  return new Intl.DateTimeFormat('cs-CZ', { month: 'short' }).format(d).replace('.', '') + ' ' + ym.slice(2, 4);
 }

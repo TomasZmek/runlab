@@ -9,20 +9,20 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
 use chrono::{Duration, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
-    detail::line_svg_axis,
     health::by_trust,
-    module::{Capability, Card, Manifest, Module, NavEntry, Widget},
+    module::{Capability, Card, Manifest, Module, NavEntry},
     runtime::Runtime,
     schema::{ACTIVITIES, HEALTH_DAILY, PLAN_ENTRIES, PROFILE},
-    web::{bars_svg_titled, col_f64, col_str, esc},
+    web::{col_f64, col_str},
 };
+use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const ID: &str = "readiness";
@@ -138,7 +138,7 @@ fn plan_text(rt: &Runtime, day: NaiveDate) -> Vec<String> {
     col_str(&df, "date").iter().zip(col_str(&df, "text")).filter(|(d, t)| d.starts_with(&key) && !t.is_empty()).map(|(_, t)| t).collect()
 }
 
-/// Stav k danému dni: vše, co ukazuje stránka i widget.
+/// Stav k danému dni: vše, co ukazuje stránka i karta na přehledu.
 pub struct Status {
     pub acute: f64,
     pub chronic: f64,
@@ -190,75 +190,94 @@ pub fn advice(s: &Status) -> Option<&'static str> {
     }
 }
 
-fn row(name: &str, (week, base): (Option<f64>, Option<f64>), unit: &str, dec: usize, higher_better: bool) -> String {
-    let f = |v: Option<f64>| v.map(|v| format!("{v:.dec$} {unit}")).unwrap_or_else(|| "–".into());
-    let trend = match (week, base) {
-        (Some(a), Some(b)) if b != 0.0 => {
-            let pct = (a - b) / b * 100.0;
-            let good = if higher_better { pct >= -5.0 } else { pct <= 5.0 };
-            format!("<span class=\"{}\">{:+.0} %</span>", if good { "ok" } else { "err" }, pct)
-        }
-        _ => "–".into(),
-    };
-    format!("<tr><td class=\"l\">{name}</td><td>{}</td><td>{}</td><td>{trend}</td></tr>", f(week), f(base))
+#[derive(Serialize)]
+pub struct Metric {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub week: Option<f64>,
+    pub base: Option<f64>,
+    pub higher_better: bool,
 }
 
-async fn page(State(rt): State<Arc<Runtime>>) -> Response {
-    let today = Local::now().date_naive();
-    let s = match status(&rt, today) {
-        Ok(s) => s,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Data nejdou načíst: {e}")).into_response(),
-    };
-    let mut b = String::from("<h2>Zátěž a regenerace</h2>");
-    match s.acwr {
-        Some(v) => {
-            let (txt, cls) = acwr_label(v);
-            b += &format!(
-                "<p>Poměr akutní a chronické zátěže <b class=\"{cls}\">{v:.2}</b> – {txt}. Akutní (7 dní) {:.0}, chronická (28 dní) {:.0} TRIMP/den.</p>",
-                s.acute, s.chronic
-            );
-        }
-        None => b += "<p>Na poměr zátěže je zatím málo tréninků za posledních 28 dní.</p>",
-    }
-    if let Some(a) = advice(&s) {
-        b += &format!("<p><b>{a}</b></p>");
-    }
-    for (label, day) in [("Dnes v plánu", today), ("Zítra v plánu", today + Duration::days(1))] {
-        let p = plan_text(&rt, day);
-        if !p.is_empty() {
-            b += &format!("<p>{label}: {}</p>", p.iter().map(|t| esc(t)).collect::<Vec<_>>().join(" · "));
-        }
-    }
-    b += "<h3>Regenerace</h3><table><tr><th class=\"l\"></th><th>posledních 7 dní</th><th>základ 28 dní</th><th>rozdíl</th></tr>";
-    b += &row("HRV", s.hrv, "ms", 0, true);
-    b += &row("Klidový tep", s.rhr, "tepů/min", 0, false);
-    b += &row("Spánek", s.sleep_h, "h", 1, true);
-    b += "</table>";
+#[derive(Serialize)]
+pub struct DayData {
+    pub date: String,
+    pub load: f64,
+    pub acwr: Option<f64>,
+    pub hrv: Option<f64>,
+    pub rhr: Option<f64>,
+    pub body_battery: Option<f64>,
+    pub sleep_h: Option<f64>,
+}
 
-    let days: Vec<NaiveDate> = (0..DAYS).rev().map(|i| today - Duration::days(i)).collect();
-    let labels: Vec<String> = days.iter().map(|d| d.format("%-d.%-m.").to_string()).collect();
-    let vals: Vec<Option<f64>> = days.iter().map(|d| Some(s.load.get(d).copied().unwrap_or(0.0).round())).collect();
-    b += &format!("<h3>Zátěž po dnech ({DAYS} dní)</h3>");
-    b += &bars_svg_titled(&labels, &vals, "Denní zátěž TRIMP");
-    let x: Vec<f64> = (0..DAYS).map(|i| i as f64).collect();
-    let acwr_line: Vec<Option<f64>> = days.iter().map(|d| acwr(&s.load, *d)).collect();
-    let axis = format!("{} – {}", days[0].format("%-d. %-m."), today.format("%-d. %-m."));
-    b += &line_svg_axis(&x, &acwr_line, "Poměr akutní a chronické zátěže", |v| format!("{v:.2}"), false, &axis);
-    for (k, title, fmt) in [
-        ("hrv_avg", "HRV (ms)", (|v: f64| format!("{v:.0}")) as fn(f64) -> String),
-        ("rhr", "Klidový tep", |v| format!("{v:.0}")),
-        ("bb_max", "Body battery ráno", |v| format!("{v:.0}")),
-    ] {
-        let series = s.health.get(k);
-        let y: Vec<Option<f64>> = days.iter().map(|d| series.and_then(|m| m.get(d).copied())).collect();
-        b += &line_svg_axis(&x, &y, title, fmt, false, &axis);
+/// Data stránky pro webovou aplikaci (`GET /m/readiness/data`).
+#[derive(Serialize)]
+pub struct Data {
+    pub acwr: Option<f64>,
+    pub acwr_label: Option<&'static str>,
+    /// `ok`, `warn`, `bad`, `muted`.
+    pub tone: &'static str,
+    pub acute: f64,
+    pub chronic: f64,
+    pub advice: Option<&'static str>,
+    pub plan_today: Vec<String>,
+    pub plan_tomorrow: Vec<String>,
+    pub metrics: Vec<Metric>,
+    pub days: Vec<DayData>,
+    pub rest_hr: f64,
+    pub max_hr: f64,
+}
+
+pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
+    let s = status(rt, today)?;
+    let tone = match s.acwr {
+        None => "muted",
+        Some(v) if v < 0.8 => "muted",
+        Some(v) if v <= 1.3 => "ok",
+        Some(v) if v <= 1.5 => "warn",
+        Some(_) => "bad",
+    };
+    let m = |key, label, unit, (week, base): (Option<f64>, Option<f64>), higher_better| Metric { key, label, unit, week, base, higher_better };
+    let series = |k: &str, d: &NaiveDate| s.health.get(k).and_then(|m| m.get(d).copied());
+    let days = (0..DAYS)
+        .rev()
+        .map(|i| today - Duration::days(i))
+        .map(|d| DayData {
+            date: d.to_string(),
+            load: s.load.get(&d).copied().unwrap_or(0.0).round(),
+            acwr: acwr(&s.load, d).map(|v| (v * 100.0).round() / 100.0),
+            hrv: series("hrv_avg", &d),
+            rhr: series("rhr", &d),
+            body_battery: series("bb_max", &d),
+            sleep_h: series("sleep_s", &d).map(|v| (v / 360.0).round() / 10.0),
+        })
+        .collect();
+    Ok(Data {
+        acwr: s.acwr,
+        acwr_label: s.acwr.map(|v| acwr_label(v).0),
+        tone,
+        acute: s.acute,
+        chronic: s.chronic,
+        advice: advice(&s),
+        plan_today: plan_text(rt, today),
+        plan_tomorrow: plan_text(rt, today + Duration::days(1)),
+        metrics: vec![
+            m("hrv", "HRV", "ms", s.hrv, true),
+            m("rhr", "Klidový tep", "tepů/min", s.rhr, false),
+            m("sleep", "Spánek", "h", s.sleep_h, true),
+        ],
+        days,
+        rest_hr: s.rest,
+        max_hr: s.max,
+    })
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Response {
+    match data(&rt, Local::now().date_naive()) {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
-    b += &format!(
-        "<p class=\"mut\">Zátěž = TRIMP z průměrného tepu (klidový {:.0}, maximální {:.0}); aktivita bez tepu se počítá jako lehká. \
-         Poměr 0,8–1,3 je obvyklé pásmo, nad 1,5 zátěž roste příliš rychle. Je to orientační ukazatel, ne lékařská rada.</p>",
-        s.rest, s.max
-    );
-    rt.page("Zátěž a regenerace", b).into_response()
 }
 
 pub struct Readiness;
@@ -269,7 +288,7 @@ impl Module for Readiness {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page)).with_state(rt))
+        Some(Router::new().route("/data", get(data_route)).with_state(rt))
     }
 
     fn cards(&self, rt: &Runtime) -> Vec<Card> {
@@ -293,20 +312,6 @@ impl Module for Readiness {
         }]
     }
 
-    fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
-        let Ok(s) = status(rt, Local::now().date_naive()) else { return vec![] };
-        let Some(v) = s.acwr else { return vec![] };
-        let (txt, cls) = acwr_label(v);
-        let mut html = format!("<p>Zátěž <b class=\"{cls}\">{v:.2}</b> ({txt})");
-        if let (Some(a), Some(b)) = s.hrv {
-            html += &format!(", HRV {a:.0} ms (základ {b:.0})");
-        }
-        html += ". <a href=\"/m/readiness\">Podrobně</a></p>";
-        if let Some(a) = advice(&s) {
-            html += &format!("<p>{a}</p>");
-        }
-        vec![Widget { title: "Zátěž a regenerace".into(), html, permission: Some("readiness:read") }]
-    }
 }
 
 #[cfg(test)]
@@ -389,7 +394,11 @@ mod tests {
             )
             .unwrap();
         let s = status(&rt, today).unwrap();
+        let d = data(&rt, today).unwrap();
         let _ = std::fs::remove_dir_all(dir);
+        assert_eq!((d.tone, d.days.len()), ("ok", DAYS as usize));
+        assert_eq!(d.days.last().unwrap().date, today.to_string());
+        assert_eq!(d.metrics[0].week, Some(40.0));
         assert_eq!(s.rest, 50.0);
         assert_eq!(s.max, 185.0, "nejvyšší naměřený, profil chybí");
         assert!((s.acwr.unwrap() - 1.0).abs() < 1e-9, "stejná zátěž každý den");

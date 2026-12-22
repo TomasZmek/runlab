@@ -5,7 +5,21 @@
   import Prehled from './routes/Prehled.svelte';
   import NotFound from './routes/NotFound.svelte';
   import Aktivity from './routes/Aktivity.svelte';
+  import NovaAktivita from './routes/NovaAktivita.svelte';
   import Aktivita from './routes/Aktivita.svelte';
+  import Kalendar from './routes/Kalendar.svelte';
+  import Zavody from './routes/Zavody.svelte';
+  import Moduly from './routes/sprava/Moduly.svelte';
+  import Joby from './routes/sprava/Joby.svelte';
+  import Ucet from './routes/sprava/Ucet.svelte';
+  import Uzivatele from './routes/sprava/Uzivatele.svelte';
+  import Tokeny from './routes/sprava/Tokeny.svelte';
+  import Audit from './routes/sprava/Audit.svelte';
+  import Regenerace from './routes/m/Regenerace.svelte';
+  import Vykonnost from './routes/m/Vykonnost.svelte';
+  import Priprava from './routes/m/Priprava.svelte';
+  import Naklady from './routes/m/Naklady.svelte';
+  import Tabulka from './routes/m/Tabulka.svelte';
   import type { Component } from 'svelte';
 
   const ready = Promise.all([loadMe(), get<NavItem[]>('/api/v1/nav')]);
@@ -13,7 +27,21 @@
   const pages: [string, Component<any>][] = [
     ['/', Prehled],
     ['/aktivity', Aktivity],
+    ['/aktivity/nova', NovaAktivita],
     ['/aktivity/:id', Aktivita],
+    ['/kalendar', Kalendar],
+    ['/zavody', Zavody],
+    ['/moduly', Moduly],
+    ['/joby', Joby],
+    ['/ucet', Ucet],
+    ['/uzivatele', Uzivatele],
+    ['/tokeny', Tokeny],
+    ['/audit', Audit],
+    ['/m/readiness', Regenerace],
+    ['/m/progress', Vykonnost],
+    ['/m/race-prep', Priprava],
+    ['/m/costs', Naklady],
+    ['/m/sheet', Tabulka],
   ];
   const current = $derived.by((): { page: Component<any>; params: Record<string, string> } => {
     for (const [pattern, page] of pages) {

@@ -14,7 +14,7 @@ Návrh architektury: co je **jádro** (musí být vždy a funguje samo) a co jso
    Odebrání modulu data nesmaže; zůstanou jen pro čtení (smazání je samostatná, výslovná akce).
 5. **Zdroj je vyměnitelný.** Garmin přes Python most, oficiální Garmin API, import FIT souboru:
    všechny plní stejné tabulky. Analýza a zobrazení nevědí, odkud data jsou.
-6. **Vypnutí modulu je konfigurace, ne zásah do kódu.** Vypnutý modul nemá joby, routy, menu ani widgety.
+6. **Vypnutí modulu je konfigurace, ne zásah do kódu.** Vypnutý modul nemá joby, routy, menu ani karty na přehledu.
 
 ## 2. Vrstvy
 
@@ -26,7 +26,7 @@ Návrh architektury: co je **jádro** (musí být vždy a funguje samo) a co jso
 │ fit-import        …                  …                 costs, activity-map   │
 │ garmin-official                                                              │
 └───────────────▲──────────────────────────▲────────────────────▲─────────────┘
-                │ capability traity        │ události           │ routy, widgety
+                │ capability traity        │ události           │ routy, karty
 ┌───────────────┴──────────────────────────┴────────────────────┴─────────────┐
 │ JÁDRO                                                                       │
 │ doménový model · úložiště (Parquet) · registr modulů · plánovač jobů ·      │
@@ -46,7 +46,7 @@ Návrh architektury: co je **jádro** (musí být vždy a funguje samo) a co jso
 | **Události** | interní sběrnice: `ActivityImported`, `HealthUpdated`, `PlanChanged`, `WorkoutStatusChanged`, … Moduly reagují, jádro jen doručuje. |
 | **Nastavení a tajné hodnoty** | zapnutí/vypnutí modulů a netajná nastavení se mění na webu a ukládají do `data/settings.json`. Tajné hodnoty jen z env / souborů ve svazku, nikdy v Parquet, v nastavení ani v gitu; web u nich ukáže jen „nastaveno / chybí“. |
 | **Přístup** | uživatelé, role, oprávnění, přihlášení, API tokeny, audit (kap. 6). Platí pro všechny stránky a API včetně modulových. |
-| **Web shell** | layout, navigace složená z registrovaných modulů, dashboard ze widgetů modulů, stránka *Moduly* (zapnout/vypnout, stav, poslední běh, chyby). |
+| **Webová aplikace** | `web/` nad JSON API (`/api/v1`, `/m/<modul>/data`): navigace složená z registrovaných modulů, přehled s kartami modulů, stránka *Moduly* (zapnout/vypnout, stav, poslední běh, chyby). Server HTML neskládá (#75, #81). |
 | **Ingest API** | `POST /api/ingest/{tabulka}` pro kanonické záznamy s API tokenem s oprávněním `ingest:<tabulka>`. Externí nástroje (n8n, skripty) tak můžou plnit data bez vlastního Rust modulu. |
 | **Ruční zápis** | přidat/upravit aktivitu, položku plánu, závod. Díky tomu má jádro smysl i bez zdrojů. |
 | **Základní pohledy** | přehled (objem po týdnech a měsících), seznam a detail aktivity (z kanonických dat), kalendář plánu vs. skutečnost. |
@@ -68,7 +68,7 @@ Modul implementuje jednu nebo víc schopností. Jádro pracuje se schopnostmi, n
 | `WorkoutTarget` | zapíše strukturovaný trénink do hodinek / kalendáře zařízení a vrátí jeho stav | garmin-bridge |
 | `PlanTransformer` | text plánu → strukturovaný trénink | plan-parser, plan-ai |
 | `Mirror` | jednosměrná kopie dat jinam | notion-mirror |
-| `View` | stránky, widgety na dashboard, položky menu | race-prep, progress, costs |
+| `View` | data stránek pro webovou aplikaci, karty na přehled, položky menu | race-prep, progress, costs |
 
 Když schopnost chybí, jádro se zachová rozumně: bez `WorkoutTarget` není tlačítko „Poslat do hodinek“,
 bez `PlanTransformer` zůstane plán jako text, bez `HealthSource` se nezobrazí karta zdraví.
@@ -85,8 +85,7 @@ capabilities:  [ActivitySource, HealthSource, WorkoutTarget]
 config:        GARMIN_URL (výchozí http://garmin-connect:8000), GARMIN_API_KEY (tajné)
 writes:        activities, activity_laps, activity_streams, health_daily, workout_status
 jobs:          sync-activities (30 min), sync-health (6 h)
-routes:        /m/garmin-bridge/…   (vlastní stránky, volitelné)
-widgets:       stav připojení na dashboard (klasická HTML verze)
+routes:        /m/garmin-bridge/…   (vlastní JSON routy, volitelné)
 activity_data: data k detailu aktivity ve webové aplikaci (`Module::activity_data`, JSON v /api/v1/aktivity/{id})
 cards:         karty s čísly na přehled webové aplikace (`Module::cards`, JSON v /api/v1/prehled)
 permissions:   garmin:sync, garmin:push-workout
@@ -96,8 +95,8 @@ depends_on:    externí služba garmin-connect (ne jiný modul)
 ### 4.3 Životní cyklus
 
 `nenainstalovaný` → `vypnutý` → `zapnutý` (→ `chyba`, zobrazí se na stránce Moduly).
-Zapnutí: ověří konfiguraci a připojení, zaregistruje joby, routy a widgety.
-Vypnutí: zastaví joby, skryje routy a widgety, data ponechá.
+Zapnutí: ověří konfiguraci a připojení, zaregistruje joby, routy a karty.
+Vypnutí: zastaví joby, skryje routy a karty, data ponechá.
 Odebrání: navíc nabídne smazání dat se `source = <modul>` (výslovné potvrzení).
 
 ## 5. Kanonická data (vlastní je jádro)
@@ -152,7 +151,7 @@ Oprávnění mají tvar `oblast:akce`. Role je pojmenovaný seznam oprávnění.
 | `viewer` | jen čtení |
 
 Moduly v manifestu deklarují svá oprávnění (např. `garmin:push-workout`, `sheet:write`, `costs:read`)
-a každou routu i widget jimi označí. Jádro je kontroluje centrálně, modul si přihlášení neřeší sám.
+a každou routu i kartu jimi označí. Jádro je kontroluje centrálně, modul si přihlášení neřeší sám.
 Vypnutý modul svá oprávnění nemá, odebrání modulu je z rolí odstraní.
 
 ### 6.3 Přihlášení a relace
@@ -187,7 +186,7 @@ na NASu. Garmin most a další interní služby zůstávají bez publikovaného 
   services/garmin-bridge   Python most (samostatný kontejner)
   ```
 - Modul = Rust crate s jednou funkcí, která vrací objekt s traitem `Module` (manifest, joby, routy,
-  widgety, implementace schopností).
+  karty, data k aktivitě, implementace schopností).
 - Všechny moduly se standardně zkompilují do jedné binárky; **zapínají a vypínají se v nastavení za běhu**.
   Cargo feature umožní modul z buildu úplně vyřadit (menší obraz), ale běžně to není potřeba.
 - Proč ne každý modul jako samostatný kontejner: víc kontejnerů, víc sítí a klíčů, složitější nasazení

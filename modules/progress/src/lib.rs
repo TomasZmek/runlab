@@ -7,19 +7,19 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
-    detail::line_svg_axis,
-    module::{Capability, Card, Manifest, Module, NavEntry, Widget},
+    module::{Capability, Card, Manifest, Module, NavEntry},
     runtime::Runtime,
     schema::{ACTIVITIES, PROFILE},
-    web::{bars_svg_titled, col_f64, col_str, esc, hms},
+    web::{col_f64, col_str, hms},
 };
+use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const ID: &str = "progress";
@@ -167,118 +167,97 @@ pub fn vo2_at(runs: &[Run], day: NaiveDate) -> Option<f64> {
     runs.iter().rev().find(|r| r.date <= day && r.vo2max.is_some()).and_then(|r| r.vo2max)
 }
 
-fn predictions_table(h: &BTreeMap<String, Vec<(NaiveDate, String)>>, today: NaiveDate) -> String {
-    let mut b = String::from(
-        "<table><tr><th class=\"l\">Vzdálenost</th><th>Predikce Garminu</th><th>před 3 měsíci</th><th>Osobní rekord (dotazník)</th><th>Tempo od trenérky</th></tr>",
-    );
-    let ago = today - Duration::days(91);
-    for (pred, pb, pace, label) in DISTANCES {
-        let hist = h.get(*pred);
-        let now = hist.and_then(|v| v.last()).and_then(|(_, s)| s.parse::<f64>().ok());
-        let then = hist.and_then(|v| v.iter().rev().find(|(d, _)| *d <= ago)).and_then(|(_, s)| s.parse::<f64>().ok());
-        let pb_v = h.get(*pb).and_then(|v| v.last()).map(|(_, s)| s.as_str()).unwrap_or("");
-        // PB z dotazníku je JSON objekt {"time": …}; vytáhne se čas, jinak se ukáže, co je
-        let pb_time = pb_v.split("\"time\":").nth(1).map(|s| s.trim().trim_start_matches('"').split('"').next().unwrap_or("").to_string());
-        let pb_txt = pb_time.unwrap_or_else(|| pb_v.to_string());
-        let trend = match (now, then) {
-            (Some(a), Some(b)) => {
-                let d = a - b;
-                let cls = if d <= 0.0 { "ok" } else { "err" };
-                format!("{} <span class=\"{cls}\">({}{})</span>", hms(Some(b)), if d <= 0.0 { "−" } else { "+" }, hms(Some(d.abs())))
-            }
-            _ => "–".into(),
-        };
-        b += &format!(
-            "<tr><td class=\"l\">{label}</td><td><b>{}</b></td><td>{trend}</td><td>{}</td><td>{}</td></tr>",
-            now.map(|s| hms(Some(s))).unwrap_or_else(|| "–".into()),
-            if pb_txt.is_empty() { "–".into() } else { esc(&pb_txt) },
-            latest(h, pace).map(|p| format!("{} /km", esc(p))).unwrap_or_else(|| "–".into())
-        );
-    }
-    b + "</table>"
+#[derive(Serialize)]
+pub struct Prediction {
+    pub label: &'static str,
+    pub now_s: Option<f64>,
+    /// Predikce před 3 měsíci.
+    pub then_s: Option<f64>,
+    /// Osobní rekord z dotazníku (text, jak ho trenérka zapsala).
+    pub pb: Option<String>,
+    /// Tempo od trenérky (text min/km).
+    pub coach_pace: Option<String>,
+    /// Historie predikce: (datum, sekundy).
+    pub history: Vec<(String, f64)>,
 }
 
-async fn page(State(rt): State<Arc<Runtime>>) -> Response {
-    let (runs, measured_max) = match runs(&rt) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Data nejdou načíst: {e}")).into_response(),
-    };
-    let today = Local::now().date_naive();
-    let h = profile_history(&rt);
+#[derive(Serialize)]
+pub struct Month {
+    pub month: String,
+    pub km: f64,
+    pub long_runs: usize,
+    pub longest_km: f64,
+    /// Průměrné tempo (s/km) běhů v aerobním pásmu tepu.
+    pub aerobic_pace: Option<f64>,
+}
+
+/// Data stránky pro webovou aplikaci (`GET /m/progress/data`).
+#[derive(Serialize)]
+pub struct Data {
+    pub predictions: Vec<Prediction>,
+    pub vo2max: Option<f64>,
+    pub vo2max_3m: Option<f64>,
+    /// VO2max z běhů za poslední rok: (datum, hodnota).
+    pub vo2_history: Vec<(String, f64)>,
+    pub aerobic_band: (f64, f64),
+    pub max_hr: f64,
+    pub long_km: f64,
+    pub months: Vec<Month>,
+}
+
+pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
+    let (runs, measured_max) = runs(rt)?;
+    let h = profile_history(rt);
     let max_hr = latest(&h, "max_hr").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 100.0).unwrap_or(if measured_max > 100.0 {
         measured_max
     } else {
         190.0
     });
-    let months = months_back(today, MONTHS);
-    let mut b = String::from("<h2>Vývoj výkonnosti</h2><h3>Predikce časů</h3>");
-    b += &predictions_table(&h, today);
-    if let Some(half) = h.get("pred_half").filter(|v| v.len() >= 2) {
-        let first = half[0].0;
-        let x: Vec<f64> = half.iter().map(|(d, _)| (*d - first).num_days() as f64).collect();
-        let y: Vec<Option<f64>> = half.iter().map(|(_, s)| s.parse::<f64>().ok()).collect();
-        let axis = format!("{} – {}", first.format("%-d. %-m. %Y"), half[half.len() - 1].0.format("%-d. %-m. %Y"));
-        b += &line_svg_axis(&x, &y, "Predikce půlmaratonu", |v| hms(Some(v)), true, &axis);
-    }
-    if !h.contains_key("pred_5k") {
-        b += "<p class=\"mut\">Predikce stahuje modul Garmin (job „predikce“, jednou za 6 hodin).</p>";
-    }
-
-    b += "<h3>VO2max</h3>";
-    let year_ago = today - Duration::days(365);
-    let vo2: Vec<&Run> = runs.iter().filter(|r| r.date >= year_ago && r.vo2max.is_some()).collect();
-    match (vo2_at(&runs, today), vo2_at(&runs, today - Duration::days(91))) {
-        (Some(now), then) => {
-            b += &format!("<p>Aktuálně <b>{now:.0}</b>");
-            if let Some(t) = then {
-                b += &format!(" (před 3 měsíci {t:.0})");
+    let ago = today - Duration::days(91);
+    let num = |s: &str| s.parse::<f64>().ok();
+    let predictions = DISTANCES
+        .iter()
+        .map(|(pred, pb, pace, label)| {
+            let hist = h.get(*pred).cloned().unwrap_or_default();
+            let pb_v = h.get(*pb).and_then(|v| v.last()).map(|(_, s)| s.clone()).unwrap_or_default();
+            let pb_time = pb_v.split("\"time\":").nth(1).map(|s| s.trim().trim_start_matches('"').split('"').next().unwrap_or("").to_string());
+            Prediction {
+                label,
+                now_s: hist.last().and_then(|(_, s)| num(s)),
+                then_s: hist.iter().rev().find(|(d, _)| *d <= ago).and_then(|(_, s)| num(s)),
+                pb: Some(pb_time.unwrap_or(pb_v)).filter(|s| !s.is_empty()),
+                coach_pace: latest(&h, pace).map(str::to_string),
+                history: hist.iter().filter_map(|(d, s)| Some((d.to_string(), num(s)?))).collect(),
             }
-            b += ".</p>";
-            let x: Vec<f64> = vo2.iter().map(|r| (r.date - year_ago).num_days() as f64).collect();
-            let y: Vec<Option<f64>> = vo2.iter().map(|r| r.vo2max).collect();
-            b += &line_svg_axis(
-                &x,
-                &y,
-                "VO2max z běhů",
-                |v| format!("{v:.0}"),
-                false,
-                &format!("{} – {}", year_ago.format("%-m/%Y"), today.format("%-m/%Y")),
-            );
-        }
-        _ => b += "<p class=\"mut\">Zatím žádný VO2max; Garmin ho dává u běhů s tepem a GPS.</p>",
-    }
-
+        })
+        .collect();
+    let year_ago = today - Duration::days(365);
+    let months = months_back(today, MONTHS);
     let band = aerobic_band(max_hr);
-    b += &format!("<h3>Tempo na stejném tepu ({:.0}–{:.0} tepů/min)</h3>", band.0, band.1);
     let paces = pace_at_hr(&runs, &months, band);
-    if paces.iter().filter(|p| p.is_some()).count() >= 2 {
-        let x: Vec<f64> = (0..months.len()).map(|i| i as f64).collect();
-        b += &line_svg_axis(
-            &x,
-            &paces,
-            "Průměrné tempo běhů v aerobním pásmu",
-            pace_str,
-            true,
-            &format!("{} – {}", months[0], months[months.len() - 1]),
-        );
-        b += "<p class=\"mut\">Rychlejší tempo při stejném tepu = lepší aerobní kondice. Pásmo je 70–80 % maximálního tepu.</p>";
-    } else {
-        b += "<p class=\"mut\">Na trend je zatím málo běhů s průměrným tepem v pásmu.</p>";
-    }
-
-    b += "<h3>Objem a dlouhé běhy</h3>";
     let vol = monthly_volume(&runs, &months);
-    let vals: Vec<Option<f64>> = vol.iter().map(|(km, _, _)| Some(km.round())).collect();
-    b += &bars_svg_titled(&months, &vals, "Kilometry po měsících");
-    b += &format!("<table><tr><th class=\"l\">Měsíc</th><th>km</th><th>běhy od {LONG_KM:.0} km</th><th>nejdelší</th></tr>");
-    for (m, (km, long, max)) in months.iter().zip(&vol).rev() {
-        b += &format!(
-            "<tr><td class=\"l\">{m}</td><td>{km:.0}</td><td>{long}</td><td>{}</td></tr>",
-            if *max > 0.0 { format!("{max:.1} km") } else { "–".into() }
-        );
+    Ok(Data {
+        predictions,
+        vo2max: vo2_at(&runs, today),
+        vo2max_3m: vo2_at(&runs, ago),
+        vo2_history: runs.iter().filter(|r| r.date >= year_ago).filter_map(|r| Some((r.date.to_string(), r.vo2max?))).collect(),
+        aerobic_band: band,
+        max_hr,
+        long_km: LONG_KM,
+        months: months
+            .iter()
+            .zip(vol)
+            .zip(paces)
+            .map(|((m, (km, long_runs, longest_km)), aerobic_pace)| Month { month: m.clone(), km, long_runs, longest_km, aerobic_pace })
+            .collect(),
+    })
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Response {
+    match data(&rt, Local::now().date_naive()) {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
-    b += "</table>";
-    rt.page("Vývoj výkonnosti", b).into_response()
 }
 
 pub struct Progress;
@@ -289,7 +268,7 @@ impl Module for Progress {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page)).with_state(rt))
+        Some(Router::new().route("/data", get(data_route)).with_state(rt))
     }
 
     fn cards(&self, rt: &Runtime) -> Vec<Card> {
@@ -320,23 +299,6 @@ impl Module for Progress {
         }]
     }
 
-    fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
-        let h = profile_history(rt);
-        let vo2 = runs(rt).ok().and_then(|(r, _)| vo2_at(&r, Local::now().date_naive()));
-        let half = latest(&h, "pred_half").and_then(|s| s.parse::<f64>().ok());
-        if vo2.is_none() && half.is_none() {
-            return vec![];
-        }
-        let mut parts = vec![];
-        if let Some(v) = vo2 {
-            parts.push(format!("VO2max <b>{v:.0}</b>"));
-        }
-        if let Some(s) = half {
-            parts.push(format!("půlmaraton podle Garminu <b>{}</b>", hms(Some(s))));
-        }
-        let html = format!("<p>{}. <a href=\"/m/progress\">Vývoj</a></p>", parts.join(", "));
-        vec![Widget { title: "Výkonnost".into(), html, permission: Some("progress:read") }]
-    }
 }
 
 #[cfg(test)]
@@ -408,12 +370,14 @@ mod tests {
             .unwrap();
         let h = profile_history(&rt);
         assert_eq!(latest(&h, "pred_half"), Some("6800"));
-        let t = predictions_table(&h, today);
-        assert!(t.contains("<b>1:53:20</b>") && t.contains("1:56:40") && t.contains("−3:20") && t.contains("1:52:10"), "{t}");
         let (r, _) = runs(&rt).unwrap();
         assert_eq!(r.len(), 1, "kolo se nepočítá");
-        let w = Progress.widgets(&rt);
+        let d = data(&rt, today).unwrap();
         let _ = std::fs::remove_dir_all(dir);
-        assert!(w[0].html.contains("VO2max <b>51</b>") && w[0].html.contains("1:53:20"));
+        let half = &d.predictions[2];
+        assert_eq!((half.label, half.now_s, half.then_s), ("půlmaraton", Some(6800.0), Some(7000.0)));
+        assert_eq!(half.pb.as_deref(), Some("1:52:10"));
+        assert_eq!(d.vo2max, Some(51.0));
+        assert_eq!(d.months.len(), MONTHS);
     }
 }

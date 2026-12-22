@@ -42,8 +42,24 @@ struct Can {
     tokens: bool,
 }
 
-/// Stránky, které už má nová aplikace (cesta staré verze → cesta v aplikaci).
-const PORTED: &[(&str, &str)] = &[("/", "/app/"), ("/activities", "/app/aktivity")];
+/// Cesty menu (jádro a moduly) → stránky webové aplikace; stejné staré adresy přesměrují.
+const PORTED: &[(&str, &str)] = &[
+    ("/", "/app/"),
+    ("/activities", "/app/aktivity"),
+    ("/kalendar", "/app/kalendar"),
+    ("/zavody", "/app/zavody"),
+    ("/moduly", "/app/moduly"),
+    ("/joby", "/app/joby"),
+    ("/ucet", "/app/ucet"),
+    ("/uzivatele", "/app/uzivatele"),
+    ("/tokeny", "/app/tokeny"),
+    ("/audit", "/app/audit"),
+    ("/m/readiness", "/app/m/readiness"),
+    ("/m/progress", "/app/m/progress"),
+    ("/m/race-prep", "/app/m/race-prep"),
+    ("/m/costs", "/app/m/costs"),
+    ("/m/sheet", "/app/m/sheet"),
+];
 
 /// Menu podle zapnutých modulů a oprávnění, rozdělené do skupin Trénink, Analýza a Správa.
 pub fn nav(rt: &Runtime) -> Vec<NavItem> {
@@ -66,7 +82,13 @@ pub fn nav(rt: &Runtime) -> Vec<NavItem> {
         .collect();
     if let Some(u) = auth::current() {
         let mut extra = |label: &str, href: &str| {
-            items.push(NavItem { label: label.into(), href: href.into(), group: "sprava", legacy: true });
+            let ported = PORTED.iter().find(|(old, _)| *old == href);
+            items.push(NavItem {
+                label: label.into(),
+                href: ported.map_or(href.to_string(), |(_, new)| new.to_string()),
+                group: "sprava",
+                legacy: ported.is_none(),
+            });
         };
         if u.allows("users:manage") {
             extra("Uživatelé", "/uzivatele");
@@ -105,13 +127,42 @@ pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
     let api = Router::new().route("/api/v1/me", get(me)).route("/api/v1/nav", get(nav_handler))
         .route("/api/v1/prehled", get(overview))
         .with_state(rt.clone())
-        .merge(crate::activity_api::router(rt));
+        .merge(crate::activity_api::router(rt.clone()))
+        .merge(crate::calendar_api::router(rt.clone()))
+        .merge(crate::admin_api::router(rt));
     let app = Router::new()
         .route("/app", get(|| async { (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, "/app/")]) }))
         .route("/app/", get(index))
         .route("/app/{*path}", get(asset))
         .with_state(web);
     api.merge(app)
+}
+
+/// Adresa stránky ve webové aplikaci pro starou adresu (záložky, odkazy z dřívějších verzí).
+pub fn app_path(path: &str) -> Option<String> {
+    if let Some((_, new)) = PORTED.iter().find(|(old, _)| *old == path) {
+        return Some(new.to_string());
+    }
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').skip(1).collect();
+    match parts.as_slice() {
+        ["aktivity", id] => Some(format!("/app/aktivity/{id}")),
+        ["plan"] | ["plan", _] => Some("/app/kalendar".into()),
+        _ => None,
+    }
+}
+
+/// Přesměruje GET na staré HTML stránky (odstraněné v #81) do webové aplikace, i s parametry.
+pub async fn legacy_redirect(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD {
+        if let Some(new) = app_path(req.uri().path()) {
+            let to = match req.uri().query() {
+                Some(q) => format!("{new}?{q}"),
+                None => new,
+            };
+            return axum::response::Redirect::permanent(&to).into_response();
+        }
+    }
+    next.run(req).await
 }
 
 async fn index(State(dir): State<Arc<PathBuf>>) -> Response {
@@ -175,6 +226,20 @@ async fn file(dir: &Path, rel: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stare_adresy_do_aplikace() {
+        use super::app_path;
+        assert_eq!(app_path("/").as_deref(), Some("/app/"));
+        assert_eq!(app_path("/activities").as_deref(), Some("/app/aktivity"));
+        assert_eq!(app_path("/aktivity/garmin%3A1").as_deref(), Some("/app/aktivity/garmin%3A1"));
+        assert_eq!(app_path("/aktivity/nova").as_deref(), Some("/app/aktivity/nova"));
+        assert_eq!(app_path("/plan/x").as_deref(), Some("/app/kalendar"));
+        assert_eq!(app_path("/m/sheet").as_deref(), Some("/app/m/sheet"));
+        for keep in ["/m/sheet/data", "/m/sheet/import", "/api/v1/aktivity/x", "/app/aktivity", "/sync", "/login"] {
+            assert_eq!(app_path(keep), None, "{keep}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -151,6 +151,10 @@ button {
   background: var(--accent-strong);
 }
 
+.btn-danger {
+  color: var(--bad);
+}
+
 .label {
   font-size: 11px;
   font-weight: 600;
@@ -177,4 +181,72 @@ button {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* Formuláře a tabulky sdílené stránkami správy */
+.form-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.f {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+.input {
+  font: inherit;
+  font-size: 0.9375rem;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  min-width: 0;
+}
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+.tbl th,
+.tbl td {
+  padding: 8px;
+  text-align: left;
+  vertical-align: middle;
+}
+.tbl thead th {
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.tbl tbody tr + tr td {
+  border-top: 1px solid var(--line-soft);
+}
+.scroll-x {
+  overflow-x: auto;
+}
+.notice {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  font-size: 0.875rem;
+}
+.notice code {
+  font-size: 0.9375rem;
+  user-select: all;
+  word-break: break-all;
+}
+.msg-ok {
+  color: var(--ok);
+}
+.msg-err {
+  color: var(--bad);
 }

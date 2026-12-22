@@ -8,17 +8,17 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use polars::prelude::*;
 use runlab_core::{
-    module::{Capability, Manifest, Module, NavEntry, Widget},
+    module::{Capability, Manifest, Module, NavEntry},
     runtime::Runtime,
     schema::{ACTIVITIES, PLAN_ENTRIES, PROFILE, RACES},
-    web::{bars_svg_titled, col_f64, col_str, esc, hms},
+    web::{col_f64, col_str},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -181,15 +181,6 @@ fn plan_left(rt: &Runtime, today: NaiveDate, race: NaiveDate) -> usize {
         .count()
 }
 
-fn km(m: f64) -> String {
-    let k = m / 1000.0;
-    if (k - k.round()).abs() < 0.05 {
-        format!("{k:.0} km")
-    } else {
-        format!("{k:.1} km")
-    }
-}
-
 fn countdown(days: i64) -> String {
     match days {
         0 => "dnes".into(),
@@ -203,107 +194,103 @@ fn countdown(days: i64) -> String {
     }
 }
 
-fn upcoming_card(rt: &Runtime, r: &Race, all_runs: &[Run], prof: &BTreeMap<String, String>, today: NaiveDate) -> String {
-    let mut b = format!(
-        "<h3>{} – {}</h3><p><b>{}</b>, {}",
-        esc(&r.name),
-        r.date.format("%-d. %-m. %Y"),
-        countdown((r.date - today).num_days()),
-        r.distance_m.map(km).unwrap_or_else(|| "vzdálenost neuvedena".into())
-    );
-    if let Some(g) = r.goal_s {
-        b += &format!(", cíl {}", hms(Some(g)));
-    }
-    b += ".</p><ul>";
-    if let Some(p) = goal_pace(r) {
-        b += &format!("<li>Cílové tempo <b>{} /km</b></li>", pace_str(p));
-    }
-    if let Some(v) = r.distance_m.and_then(sheet_pace_key).and_then(|k| prof.get(k)) {
-        b += &format!("<li>Tempo z dotazníku trenérky {} /km</li>", esc(v));
-    }
-    let p = prep(all_runs, today.min(r.date));
-    match &p.longest {
-        Some(l) => {
-            b += &format!(
-                "<li>Za posledních {WEEKS} týdnů {} běhů, nejdelší {} ({}, {})",
-                p.count,
-                km(l.distance_m),
-                l.date.format("%-d. %-m."),
-                esc(&l.name)
-            );
-            if let Some(d) = r.distance_m {
-                b += &format!(" = {:.0} % vzdálenosti závodu", l.distance_m / d * 100.0);
-            }
-            b += "</li>";
-        }
-        None => b += &format!("<li>Za posledních {WEEKS} týdnů žádný běh</li>"),
-    }
-    let left = plan_left(rt, today, r.date);
-    if left > 0 {
-        b += &format!("<li>Do závodu zbývá {left} tréninků z plánu (<a href=\"/kalendar\">kalendář</a>)</li>");
-    }
-    if !r.note.is_empty() {
-        b += &format!("<li class=\"mut\">{}</li>", esc(&r.note));
-    }
-    b += "</ul>";
-    let labels: Vec<String> = p.weeks.iter().map(|(d, _)| d.format("%-d.%-m.").to_string()).collect();
-    let vals: Vec<Option<f64>> = p.weeks.iter().map(|(_, k)| Some(k.round())).collect();
-    b + &bars_svg_titled(&labels, &vals, &format!("Kilometry po týdnech před závodem {}", r.name))
+#[derive(serde::Serialize)]
+pub struct UpcomingData {
+    pub id: String,
+    pub name: String,
+    pub date: String,
+    pub days: i64,
+    pub countdown: String,
+    pub distance_m: Option<f64>,
+    pub goal_s: Option<f64>,
+    /// Cílové tempo (s/km) z cílového času.
+    pub goal_pace: Option<f64>,
+    /// Tempo z dotazníku trenérky (text min/km).
+    pub coach_pace: Option<String>,
+    pub note: String,
+    /// Km po týdnech (pondělí, km) za posledních `WEEKS` týdnů.
+    pub weeks: Vec<(String, f64)>,
+    pub runs: usize,
+    pub longest_km: Option<f64>,
+    pub longest_date: Option<String>,
+    pub longest_name: Option<String>,
+    pub plan_left: usize,
 }
 
-fn past_table(past: &[&Race], all_runs: &[Run]) -> String {
-    let mut b = String::from(
-        "<table><tr><th class=\"l\">Datum</th><th class=\"l\">Závod</th><th>Vzdálenost</th><th>Cíl</th><th>Výsledek</th><th>Tempo</th><th>Proti cíli</th></tr>",
-    );
-    for r in past.iter().rev() {
-        let res = race_result(r, all_runs);
-        let time = res.and_then(|x| x.duration_s);
-        let diff = match (time, r.goal_s) {
-            (Some(t), Some(g)) => {
-                let d = (t - g).round();
-                let cls = if d <= 0.0 { "ok" } else { "err" };
-                format!("<span class=\"{cls}\">{}{}</span>", if d <= 0.0 { "−" } else { "+" }, hms(Some(d.abs())))
-            }
-            _ => "–".into(),
-        };
-        b += &format!(
-            "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{diff}</td></tr>",
-            r.date.format("%-d. %-m. %Y"),
-            esc(&r.name),
-            r.distance_m.map(km).unwrap_or_else(|| "–".into()),
-            r.goal_s.map(|g| hms(Some(g))).unwrap_or_else(|| "–".into()),
-            time.map(|t| hms(Some(t))).unwrap_or_else(|| "–".into()),
-            res.and_then(|x| Some(pace_str(x.duration_s? / (x.distance_m / 1000.0)))).unwrap_or_else(|| "–".into()),
-        );
-    }
-    b + "</table>"
+#[derive(serde::Serialize)]
+pub struct PastData {
+    pub id: String,
+    pub name: String,
+    pub date: String,
+    pub distance_m: Option<f64>,
+    pub goal_s: Option<f64>,
+    pub result_s: Option<f64>,
+    /// Tempo výsledku (s/km).
+    pub pace: Option<f64>,
 }
 
-async fn page(State(rt): State<Arc<Runtime>>) -> Response {
-    let (all, all_runs) = match (races(&rt), runs(&rt)) {
-        (Ok(a), Ok(r)) => (a, r),
-        (Err(e), _) | (_, Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Data nejdou načíst: {e}")).into_response(),
-    };
-    let today = Local::now().date_naive();
-    let prof = profile(&rt);
-    let (upcoming, past): (Vec<&Race>, Vec<&Race>) = all.iter().partition(|r| r.date >= today);
-    let mut b = String::from("<h2>Příprava na závody</h2>");
-    if upcoming.is_empty() {
-        b += "<p>Žádný nadcházející závod. Závody přicházejí z tabulky trenérky (list Poznámky) nebo je zapíšeš na stránce \
-              <a href=\"/zavody\">Závody</a>.</p>";
+/// Data stránky pro webovou aplikaci (`GET /m/race-prep/data`).
+#[derive(serde::Serialize)]
+pub struct Data {
+    pub upcoming: Vec<UpcomingData>,
+    pub past: Vec<PastData>,
+    pub goals: Option<String>,
+    pub weeks_window: i64,
+}
+
+pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
+    let (all, all_runs) = (races(rt)?, runs(rt)?);
+    let prof = profile(rt);
+    let upcoming = all
+        .iter()
+        .filter(|r| r.date >= today)
+        .map(|r| {
+            let p = prep(&all_runs, today.min(r.date));
+            UpcomingData {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                date: r.date.to_string(),
+                days: (r.date - today).num_days(),
+                countdown: countdown((r.date - today).num_days()),
+                distance_m: r.distance_m,
+                goal_s: r.goal_s,
+                goal_pace: goal_pace(r),
+                coach_pace: r.distance_m.and_then(sheet_pace_key).and_then(|k| prof.get(k)).cloned(),
+                note: r.note.clone(),
+                weeks: p.weeks.iter().map(|(d, k)| (d.to_string(), (k * 10.0).round() / 10.0)).collect(),
+                runs: p.count,
+                longest_km: p.longest.as_ref().map(|l| l.distance_m / 1000.0),
+                longest_date: p.longest.as_ref().map(|l| l.date.to_string()),
+                longest_name: p.longest.as_ref().map(|l| l.name.clone()),
+                plan_left: plan_left(rt, today, r.date),
+            }
+        })
+        .collect();
+    let past = all
+        .iter()
+        .filter(|r| r.date < today)
+        .rev()
+        .map(|r| {
+            let res = race_result(r, &all_runs);
+            PastData {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                date: r.date.to_string(),
+                distance_m: r.distance_m,
+                goal_s: r.goal_s,
+                result_s: res.and_then(|x| x.duration_s),
+                pace: res.and_then(|x| Some(x.duration_s? / (x.distance_m / 1000.0))),
+            }
+        })
+        .collect();
+    Ok(Data { upcoming, past, goals: prof.get("goals").filter(|g| !g.is_empty()).cloned(), weeks_window: WEEKS })
+}
+
+async fn data_route(State(rt): State<Arc<Runtime>>) -> Response {
+    match data(&rt, Local::now().date_naive()) {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
-    for r in &upcoming {
-        b += &upcoming_card(&rt, r, &all_runs, &prof, today);
-    }
-    if let Some(g) = prof.get("goals").filter(|g| !g.is_empty()) {
-        b += &format!("<p class=\"mut\">Cíle z dotazníku: {}</p>", esc(g));
-    }
-    if !past.is_empty() {
-        b += "<h2>Proběhlé závody</h2>";
-        b += &past_table(&past, &all_runs);
-        b += "<p class=\"mut\">Výsledek je běh ze dne závodu s nejbližší vzdáleností (±15 %).</p>";
-    }
-    rt.page("Příprava na závody", b).into_response()
 }
 
 pub struct RacePrep;
@@ -314,19 +301,9 @@ impl Module for RacePrep {
     }
 
     fn router(&self, rt: Arc<Runtime>) -> Option<Router> {
-        Some(Router::new().route("/", get(page)).with_state(rt))
+        Some(Router::new().route("/data", get(data_route)).with_state(rt))
     }
 
-    fn widgets(&self, rt: &Runtime) -> Vec<Widget> {
-        let today = Local::now().date_naive();
-        let Some(r) = races(rt).ok().and_then(|v| v.into_iter().find(|r| r.date >= today)) else { return vec![] };
-        let mut html = format!("<p><b>{}</b> {}", esc(&r.name), countdown((r.date - today).num_days()));
-        if let Some(p) = goal_pace(&r) {
-            html += &format!(", cílové tempo {} /km", pace_str(p));
-        }
-        html += ". <a href=\"/m/race-prep\">Příprava</a></p>";
-        vec![Widget { title: "Nejbližší závod".into(), html, permission: Some("race-prep:read") }]
-    }
 }
 
 #[cfg(test)]
@@ -425,8 +402,13 @@ mod tests {
         assert_eq!(r.len(), 1, "závod bez data se přeskočí");
         assert_eq!(profile(&rt)["pace_thalf"], "5:30", "platí nejnovější hodnota");
         assert_eq!(runs(&rt).unwrap().len(), 1, "kolo se nepočítá");
-        let w = RacePrep.widgets(&rt);
+        let d = data(&rt, NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
-        assert!(w[0].html.contains("Půlmaraton") && w[0].html.contains("5:13"));
+        let u = &d.upcoming[0];
+        assert_eq!((u.name.as_str(), u.weeks.len(), u.runs), ("Půlmaraton", WEEKS as usize, 1));
+        assert_eq!(u.longest_km, Some(12.0));
+        assert_eq!(u.coach_pace.as_deref(), Some("5:30"));
+        assert!((u.goal_pace.unwrap() - 312.84).abs() < 0.1);
+        assert!(d.past.is_empty());
     }
 }

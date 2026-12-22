@@ -3,19 +3,18 @@ use crate::{
     audit::audit,
     auth,
     jobs::{self, Event, JobSpec, RunResult, Scheduler},
-    module::{Module, ModuleConfig, Widget},
+    module::{Module, ModuleConfig},
     settings::{ModuleSettings, Settings},
     store::Store,
-    web,
 };
 use anyhow::{anyhow, bail, Result};
 use axum::{
-    extract::{Path as UrlPath, Request, State},
+    extract::{Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
-    Form, Router,
+    response::{IntoResponse, Json, Response},
+    routing::post,
+    Router,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -123,7 +122,7 @@ impl Runtime {
         self.state(id) == ModuleState::Enabled
     }
 
-    /// Zapnuté moduly (pro jádro: kdo dodává data, kdo má widgety…).
+    /// Zapnuté moduly (pro jádro: kdo dodává data, kdo má karty…).
     pub fn enabled(&self) -> Vec<Arc<dyn Module>> {
         self.modules.iter().filter(|m| self.is_enabled(m.manifest().id)).cloned().collect()
     }
@@ -184,6 +183,11 @@ impl Runtime {
     }
 
     /// Pořadí důvěry zdrojů: z nastavení, jinak zapnuté zdroje v pořadí registrace a `manual`.
+    /// Netajná nastavení modulu uložená z webu (bez env a výchozích hodnot).
+    pub fn stored_config(&self, id: &str) -> BTreeMap<String, String> {
+        self.settings.read().unwrap().modules.get(id).map(|s| s.config.clone()).unwrap_or_default()
+    }
+
     pub fn trust(&self) -> Vec<String> {
         let s = self.settings.read().unwrap();
         if !s.trust.is_empty() {
@@ -204,7 +208,6 @@ impl Runtime {
             ("Přehled".into(), "/".into()),
             ("Aktivity".into(), "/activities".into()),
             ("Kalendář".into(), "/kalendar".into()),
-            ("Plán".into(), "/plan".into()),
             ("Závody".into(), "/zavody".into()),
         ];
         for m in self.enabled() {
@@ -220,18 +223,6 @@ impl Runtime {
         // odkazy, na které uživatel nemá oprávnění, se nezobrazí (vynucuje to auth::protect)
         nav.retain(|(_, path)| auth::required_permission(&Method::GET, path).is_none_or(|p| auth::may(&p)));
         nav
-    }
-
-    pub fn page(&self, title: &str, body: String) -> Html<String> {
-        web::page(&self.nav(), title, body)
-    }
-
-    pub fn widgets(&self) -> Vec<Widget> {
-        self.enabled()
-            .iter()
-            .flat_map(|m| m.widgets(self))
-            .filter(|w| w.permission.is_none_or(auth::may))
-            .collect()
     }
 
     /// Karty modulů pro přehled webové aplikace, jen ty, na které má uživatel oprávnění.
@@ -255,29 +246,12 @@ impl Runtime {
             .collect()
     }
 
-    pub fn activity_panels(&self, activity_id: &str) -> Vec<Widget> {
-        self.enabled()
-            .iter()
-            .flat_map(|m| m.activity_panels(self, activity_id))
-            .filter(|w| w.permission.is_none_or(auth::may))
-            .collect()
-    }
-
     /// Routy jádra pro správu modulů a routy všech modulů pod `/m/<id>`.
     /// Routy vypnutého modulu vrací 404, takže zapnutí a vypnutí funguje bez restartu.
     pub fn router(self: &Arc<Self>) -> Router {
         let mut r = Router::new()
-            .route("/moduly", get(modules_page).post(save_trust))
-            .route("/moduly/{id}/zapnout", post(enable))
-            .route("/moduly/{id}/vypnout", post(disable))
-            .route("/moduly/{id}/nastaveni", post(save_config))
             .route("/sync", post(sync_all))
-            .route("/joby", get(jobs_page))
-            .route("/joby/{module}/{job}/spustit", post(run_job_now))
             .with_state(self.clone())
-            .merge(crate::manual::router(self.clone()))
-            .merge(crate::calendar::router(self.clone()))
-            .merge(crate::detail::router(self.clone()))
             .merge(crate::ingest::router(self.clone()));
         for m in &self.modules {
             if let Some(mr) = m.router(self.clone()) {
@@ -298,206 +272,34 @@ async fn only_enabled(State((rt, id)): State<(Arc<Runtime>, &'static str)>, req:
     }
 }
 
-fn bad(e: anyhow::Error) -> Response {
-    (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response()
-}
-
-async fn enable(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    match rt.set_enabled(&id, true) {
-        Ok(_) => {
-            audit("modul-zapnut", &id);
-            Redirect::to("/moduly").into_response()
-        }
-        Err(e) => bad(e),
-    }
-}
-
-async fn disable(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
-    match rt.set_enabled(&id, false) {
-        Ok(_) => {
-            audit("modul-vypnut", &id);
-            Redirect::to("/moduly").into_response()
-        }
-        Err(e) => bad(e),
-    }
-}
-
-async fn save_config(
-    State(rt): State<Arc<Runtime>>,
-    UrlPath(id): UrlPath<String>,
-    Form(values): Form<BTreeMap<String, String>>,
-) -> Response {
-    match rt.set_config(&id, &values) {
-        Ok(_) => {
-            // jen názvy polí, ne hodnoty
-            audit("modul-nastaveni", &format!("{id}: {}", values.keys().cloned().collect::<Vec<_>>().join(", ")));
-            Redirect::to("/moduly").into_response()
-        }
-        Err(e) => bad(e),
-    }
-}
-
-async fn save_trust(State(rt): State<Arc<Runtime>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
-    let order = f
-        .get("trust")
-        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
-        .unwrap_or_default();
-    match rt.set_trust(order) {
-        Ok(()) => {
-            audit("duvera-zdroju", f.get("trust").map(String::as_str).unwrap_or(""));
-            Redirect::to("/moduly").into_response()
-        }
-        Err(e) => bad(e),
-    }
-}
-
 /// Tlačítko Synchronizovat: hned spustí všechny joby zapnutých modulů.
+/// Vrací `{results: [{module, job, result, message}]}`; když některý job selže, 502 s `error`.
 async fn sync_all(State(rt): State<Arc<Runtime>>) -> Response {
     audit("synchronizace", "");
     let results = jobs::run_all(&rt).await;
-    let mut b = String::from("<h2>Synchronizace</h2>");
-    if results.is_empty() {
-        b += "<p class=\"mut\">Žádný zapnutý modul nemá joby.</p>";
-    } else {
-        b += "<table><tr><th class=\"l\">Modul</th><th class=\"l\">Job</th><th class=\"l\">Výsledek</th></tr>";
-        for (m, j, r) in &results {
-            let r = match r {
-                RunResult::Ok(o) => format!("ok: {}", o.message),
-                RunResult::Failed(e) => format!("chyba: {e}"),
-                RunResult::Skipped => "přeskočeno (už běží)".into(),
+    let items: Vec<serde_json::Value> = results
+        .iter()
+        .map(|(m, j, r)| {
+            let (result, message) = match r {
+                RunResult::Ok(o) => ("ok", o.message.clone()),
+                RunResult::Failed(e) => ("chyba", e.to_string()),
+                RunResult::Skipped => ("preskoceno", "už běží".to_string()),
             };
-            b += &format!("<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td class=\"l\">{}</td></tr>", web::esc(m), web::esc(j), web::esc(&r));
-        }
-        b += "</table>";
-    }
-    let failed = results.iter().any(|(_, _, r)| matches!(r, RunResult::Failed(_)));
-    let status = if failed { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
-    (status, rt.page("Synchronizace", b + "<p><a href=\"/joby\">Joby a historie běhů</a></p>")).into_response()
-}
-
-async fn run_job_now(State(rt): State<Arc<Runtime>>, UrlPath((module, job)): UrlPath<(String, String)>) -> Response {
-    audit("job-spusten", &format!("{module}/{job}"));
-    match jobs::run_job(&rt, &module, &job).await {
-        RunResult::Skipped => (StatusCode::CONFLICT, "job neběží: modul je vypnutý, job neexistuje nebo už běží").into_response(),
-        _ => Redirect::to("/joby").into_response(),
-    }
-}
-
-async fn jobs_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
-    use web::{col_f64, col_str, esc};
-    let fmt = "%Y-%m-%d %H:%M:%S";
-    let mut rows = String::new();
-    for m in rt.enabled() {
-        let id = m.manifest().id;
-        for j in m.jobs() {
-            let last = rt.scheduler.last_start(id, j.id).map(|t| t.format(fmt).to_string()).unwrap_or("–".into());
-            let action = if rt.scheduler.is_running(id, j.id) {
-                "běží…".to_string()
-            } else {
-                format!("<form method=\"post\" action=\"/joby/{}/{}/spustit\"><button>Spustit</button></form>", esc(id), esc(j.id))
-            };
-            rows += &format!(
-                "<tr><td class=\"l\">{}</td><td class=\"l\">{}</td><td>{} min</td><td>{last}</td><td>{action}</td></tr>",
-                esc(m.manifest().name),
-                esc(j.label),
-                j.interval.as_secs() / 60,
-            );
-        }
-    }
-    let mut b = String::from("<h2>Joby</h2>");
-    if rows.is_empty() {
-        b += "<p class=\"mut\">Žádný zapnutý modul nemá joby.</p>";
+            serde_json::json!({ "module": m, "job": j, "result": result, "message": message })
+        })
+        .collect();
+    let failed: Vec<String> = results
+        .iter()
+        .filter_map(|(m, j, r)| match r {
+            RunResult::Failed(e) => Some(format!("{m}/{j}: {e}")),
+            _ => None,
+        })
+        .collect();
+    if failed.is_empty() {
+        Json(serde_json::json!({ "results": items })).into_response()
     } else {
-        b += "<table><tr><th class=\"l\">Modul</th><th class=\"l\">Job</th><th>Interval</th><th>Poslední start</th><th></th></tr>";
-        b += &rows;
-        b += "</table>";
+        (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "results": items, "error": failed.join("; ") }))).into_response()
     }
-    b += "<h2>Poslední běhy</h2>";
-    match jobs::recent_runs(&rt, 50) {
-        Ok(Some(df)) => {
-            let cols: Vec<Vec<String>> = ["started_at", "module", "job", "result"].iter().map(|c| col_str(&df, c)).collect();
-            let (rec, msg) = (col_f64(&df, "records"), col_str(&df, "message"));
-            b += "<table><tr><th class=\"l\">Start</th><th class=\"l\">Modul</th><th class=\"l\">Job</th><th class=\"l\">Výsledek</th><th>Záznamů</th><th class=\"l\">Zpráva</th></tr>";
-            for i in 0..df.height() {
-                b += "<tr>";
-                for c in &cols {
-                    b += &format!("<td class=\"l\">{}</td>", esc(&c[i]));
-                }
-                b += &format!("<td>{}</td><td class=\"l\">{}</td></tr>", rec[i].map(|x| x.to_string()).unwrap_or_default(), esc(&msg[i]));
-            }
-            b += "</table>";
-        }
-        Ok(None) => b += "<p class=\"mut\">Zatím žádné běhy.</p>",
-        Err(e) => b += &format!("<p>Historii nejde načíst: {}</p>", esc(&format!("{e:#}"))),
-    }
-    rt.page("Joby", b)
-}
-
-async fn modules_page(State(rt): State<Arc<Runtime>>) -> Html<String> {
-    use web::esc;
-    let mut b = String::from("<h2>Moduly</h2>");
-    if rt.modules.is_empty() {
-        b += "<p class=\"mut\">Žádné moduly nejsou nainstalované. Jádro funguje i bez nich.</p>";
-    }
-    for m in &rt.modules {
-        let mf = m.manifest();
-        let (state, action, label) = match rt.state(mf.id) {
-            ModuleState::Enabled => ("<b>zapnutý</b>".to_string(), "vypnout", "Vypnout"),
-            ModuleState::Disabled => ("vypnutý".to_string(), "zapnout", "Zapnout"),
-            ModuleState::Error(e) => (format!("<b>chyba:</b> {}", esc(&e)), "vypnout", "Vypnout"),
-        };
-        let caps: Vec<String> = mf.capabilities.iter().map(|c| c.to_string()).collect();
-        b += &format!(
-            "<h3>{} <span class=\"mut\">{} v{}</span></h3><p>{}</p><p>Stav: {} · schopnosti: {}</p>\
-             <form method=\"post\" action=\"/moduly/{}/{}\"><button>{}</button></form>",
-            esc(mf.name),
-            esc(mf.id),
-            mf.version,
-            esc(mf.description),
-            state,
-            esc(&caps.join(", ")),
-            esc(mf.id),
-            action,
-            label
-        );
-        if !mf.config.is_empty() {
-            let cfg = rt.config(mf.id);
-            let stored = rt.settings.read().unwrap().modules.get(mf.id).map(|s| s.config.clone()).unwrap_or_default();
-            b += &format!("<form method=\"post\" action=\"/moduly/{}/nastaveni\"><table>", esc(mf.id));
-            let mut editable = false;
-            for f in mf.config {
-                let value = if f.secret {
-                    format!(
-                        "{} <span class=\"mut\">(tajné, jen v .env jako {})</span>",
-                        if cfg.is_set(f.key) { "nastaveno" } else { "<b>chybí</b>" },
-                        esc(f.env)
-                    )
-                } else {
-                    editable = true;
-                    format!(
-                        "<input name=\"{}\" value=\"{}\" placeholder=\"{}\"> <span class=\"mut\">env {}</span>",
-                        esc(f.key),
-                        esc(stored.get(f.key).map(String::as_str).unwrap_or("")),
-                        esc(cfg.get(f.key).unwrap_or("")),
-                        esc(f.env)
-                    )
-                };
-                b += &format!("<tr><td class=\"l\">{}{}</td><td class=\"l\">{}</td></tr>", esc(f.label), if f.required { " *" } else { "" }, value);
-            }
-            b += "</table>";
-            if editable {
-                b += "<button>Uložit nastavení</button>";
-            }
-            b += "</form>";
-        }
-    }
-    b += &format!(
-        "<h2>Pořadí důvěry zdrojů</h2><p class=\"mut\">Když stejný běh nebo den přijde z více zdrojů, \
-         použije se ten dřív v seznamu. Odděl čárkou.</p><form method=\"post\" action=\"/moduly\">\
-         <input name=\"trust\" size=\"60\" value=\"{}\"> <button>Uložit</button></form>",
-        esc(&rt.trust().join(", "))
-    );
-    rt.page("Moduly", b)
 }
 
 #[cfg(test)]
@@ -531,7 +333,7 @@ mod tests {
             &TEST
         }
         fn router(&self, _rt: Arc<Runtime>) -> Option<Router> {
-            Some(Router::new().route("/", get(|| async { "ahoj z modulu" })))
+            Some(Router::new().route("/", axum::routing::get(|| async { "ahoj z modulu" })))
         }
     }
 
@@ -554,10 +356,7 @@ mod tests {
     async fn jadro_bez_modulu_funguje() {
         let dir = TempDir::new("rt-empty");
         let rt = Runtime::new(Store::open(&dir.0).unwrap(), vec![]).unwrap();
-        assert_eq!(status(&rt, "GET", "/moduly").await, StatusCode::OK);
-        assert_eq!(status(&rt, "GET", "/joby").await, StatusCode::OK);
         assert_eq!(status(&rt, "POST", "/sync").await, StatusCode::OK);
-        assert_eq!(status(&rt, "POST", "/joby/test/sync/spustit").await, StatusCode::CONFLICT);
         assert_eq!(rt.trust(), vec!["manual".to_string()]);
     }
 
@@ -577,9 +376,26 @@ mod tests {
         assert_eq!(status(&rt, "GET", "/m/test").await, StatusCode::OK);
         assert!(rt.nav().iter().any(|(l, p)| l == "Test" && p == "/m/test"));
 
-        assert_eq!(status(&rt, "POST", "/moduly/test/vypnout").await, StatusCode::SEE_OTHER);
+        rt.set_enabled("test", false).unwrap();
         assert_eq!(status(&rt, "GET", "/m/test").await, StatusCode::NOT_FOUND);
         assert!(!rt.nav().iter().any(|(l, _)| l == "Test"));
+    }
+
+    #[test]
+    fn api_modulu_nevraci_tajne_hodnoty() {
+        let dir = TempDir::new("rt-admin-api");
+        let rt = runtime(&dir, Some("tajne-heslo"));
+        rt.set_config("test", &BTreeMap::from([("url".into(), "http://x".into())])).unwrap();
+        rt.set_enabled("test", true).unwrap();
+        let d = crate::admin_api::modules_data(&rt);
+        let m = &d.modules[0];
+        assert_eq!((m.id, m.state), ("test", "enabled"));
+        let key = m.config.iter().find(|c| c.key == "key").unwrap();
+        assert!(key.secret && key.set && key.value.is_empty() && key.fallback.is_empty());
+        let url = m.config.iter().find(|c| c.key == "url").unwrap();
+        assert_eq!((url.value.as_str(), url.set), ("http://x", true));
+        let json = serde_json::to_string(&serde_json::json!({ "m": format!("{:?}", d.modules) })).unwrap();
+        assert!(!json.contains("tajne-heslo"), "tajná hodnota nesmí do API");
     }
 
     #[test]
