@@ -125,6 +125,7 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /api/v1/kalendar?mesic=YYYY-MM` | JSON kalendáře (oprávnění `plan:read`): měsíc po týdnech, v každém dni položky plánu se stavem (splněno, bez aktivity, vynecháno, volno), aktivity, závody a blokace; souhrn km a splněných tréninků za týden i měsíc |
 | `POST /api/v1/plan`, `POST` / `DELETE /api/v1/plan/{id}` | zápis, úprava (jen poslaná pole; u importovaných položek jen stav, RPE, pocity a vazba na aktivitu) a smazání ruční položky plánu (`plan:write`, JSON) |
 | `POST /api/v1/kalendar/blokace`, `DELETE /api/v1/kalendar/blokace/{id}` | zápis a smazání ruční blokace (`plan:write`, JSON) |
+| `GET /api/v1/zavody`, `POST /api/v1/zavody`, `DELETE /api/v1/zavody/{id}` | závody rozdělené na nadcházející a proběhlé, zápis a smazání ručního závodu (`plan:read` / `plan:write`, JSON) |
 | `GET /m/<modul>/data` | data stránky modulu pro webovou aplikaci (`readiness`, `progress`, `race-prep`, `costs`, `sheet`; oprávnění `<modul>:read`) |
 | `POST /m/costs/data`, `DELETE /m/costs/data/{id}` | zápis a smazání ručního výdaje (`costs:write`, JSON) |
 | `GET /api/v1/nav` | JSON: menu podle zapnutých modulů a oprávnění, skupiny `trenink` / `analyza` / `sprava`; `legacy` = stránka je zatím jen v klasické verzi |

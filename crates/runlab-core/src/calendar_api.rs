@@ -7,9 +7,9 @@ use crate::{
     calendar::{
         act_kind, add_months, block_row, load_acts, load_blocks, load_plans, load_races, month_start, pair, plan_kind, BLOCK_KINDS,
     },
-    manual::{delete_manual, find, plan_row, plan_update_row, F, PLAN_STATUS},
+    manual::{delete_manual, find, plan_row, plan_update_row, race_row, F, PLAN_STATUS},
     runtime::Runtime,
-    schema::{CALENDAR_BLOCKS, PLAN_ENTRIES, SOURCE_MANUAL},
+    schema::{CALENDAR_BLOCKS, PLAN_ENTRIES, RACES, SOURCE_MANUAL},
     web::{col_f64, col_str},
 };
 use anyhow::{anyhow, bail, Result};
@@ -33,6 +33,8 @@ pub fn router(rt: Arc<Runtime>) -> Router {
         .route("/api/v1/kalendar/blokace/{id}", axum::routing::delete(block_delete))
         .route("/api/v1/plan", post(plan_create))
         .route("/api/v1/plan/{id}", post(plan_update).delete(plan_delete))
+        .route("/api/v1/zavody", get(races).post(race_create))
+        .route("/api/v1/zavody/{id}", axum::routing::delete(race_delete))
         .with_state(rt)
 }
 
@@ -364,6 +366,87 @@ async fn block_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<Strin
     }
 }
 
+// ---------- závody ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Race {
+    pub id: String,
+    pub date: String,
+    pub name: String,
+    pub distance_m: Option<f64>,
+    pub goal_s: Option<f64>,
+    pub note: String,
+    pub source: String,
+    pub manual: bool,
+    /// dní do závodu; u proběhlých záporně
+    pub days: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Races {
+    pub upcoming: Vec<Race>,
+    pub past: Vec<Race>,
+    pub can_write: bool,
+}
+
+/// Závody rozdělené na nadcházející (od nejbližšího) a proběhlé (od posledního).
+pub fn races_list(rt: &Runtime, today: NaiveDate) -> Result<Races> {
+    let mut all = vec![];
+    if let Some(df) = rt.store.read(&RACES)? {
+        let (id, date, name, note, src) = (col_str(&df, "id"), col_str(&df, "date"), col_str(&df, "name"), col_str(&df, "note"), col_str(&df, "source"));
+        let (dist, goal) = (col_f64(&df, "distance_m"), col_f64(&df, "goal_time_s"));
+        for i in 0..df.height() {
+            let d = NaiveDate::parse_from_str(date[i].get(..10).unwrap_or(""), "%Y-%m-%d").ok();
+            all.push(Race {
+                id: id[i].clone(),
+                date: date[i].clone(),
+                name: name[i].clone(),
+                distance_m: dist[i],
+                goal_s: goal[i],
+                note: note[i].clone(),
+                manual: src[i] == SOURCE_MANUAL,
+                source: src[i].clone(),
+                days: d.map(|d| (d - today).num_days()),
+            });
+        }
+    }
+    all.sort_by(|a, b| a.date.cmp(&b.date).then(a.name.cmp(&b.name)));
+    let (upcoming, mut past): (Vec<Race>, Vec<Race>) = all.into_iter().partition(|r| r.days.is_some_and(|d| d >= 0));
+    past.reverse();
+    Ok(Races { upcoming, past, can_write: may("plan:write") })
+}
+
+async fn races(State(rt): State<Arc<Runtime>>) -> Response {
+    match races_list(&rt, Local::now().date_naive()) {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+async fn race_create(State(rt): State<Arc<Runtime>>, Json(v): Json<Value>) -> Response {
+    let f = fields(&v);
+    match race_row(&f).and_then(|row| {
+        let id = col_str(&row, "id").into_iter().next().unwrap_or_default();
+        rt.store.upsert(&RACES, row).map(|_| id)
+    }) {
+        Ok(id) => {
+            audit("zavod-zapsan", f.get("name").map(|s| s.trim()).unwrap_or(""));
+            (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
+async fn race_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
+    match delete_manual(&rt, &RACES, &id) {
+        Ok(()) => {
+            audit("data-smazano", &format!("races {id}"));
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +454,27 @@ mod tests {
 
     fn d(s: &str) -> NaiveDate {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn zavody_nadchazejici_a_probehle() {
+        let dir = TempDir::new("cal-races");
+        let rt = Runtime::new(Store::open(&dir.0).unwrap(), vec![]).unwrap();
+        for (date, name, km) in [("2026-05-10", "Jarní 10", "10"), ("2026-03-01", "Zimní", ""), ("2026-09-20", "Půlmaraton", "21,1")] {
+            let f: F = [("date", date), ("name", name), ("distance_km", km), ("goal_time", "1:40:00")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            rt.store.upsert(&RACES, race_row(&f).unwrap()).unwrap();
+        }
+        let r = races_list(&rt, d("2026-05-10")).unwrap();
+        let names = |v: &[Race]| v.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&r.upcoming), ["Jarní 10", "Půlmaraton"], "závod v den D je ještě nadcházející");
+        assert_eq!(names(&r.past), ["Zimní"]);
+        assert_eq!((r.upcoming[0].days, r.past[0].days), (Some(0), Some(-70)));
+        assert_eq!(r.upcoming[1].distance_m, Some(21100.0));
+        assert_eq!(r.past[0].distance_m, None);
+        assert!(r.upcoming[0].manual);
     }
 
     #[test]
@@ -417,3 +521,4 @@ mod tests {
         assert!(fields(&serde_json::json!([1, 2])).is_empty());
     }
 }
+

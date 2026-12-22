@@ -47,6 +47,7 @@ const PORTED: &[(&str, &str)] = &[
     ("/", "/app/"),
     ("/activities", "/app/aktivity"),
     ("/kalendar", "/app/kalendar"),
+    ("/zavody", "/app/zavody"),
     ("/m/readiness", "/app/m/readiness"),
     ("/m/progress", "/app/m/progress"),
     ("/m/race-prep", "/app/m/race-prep"),

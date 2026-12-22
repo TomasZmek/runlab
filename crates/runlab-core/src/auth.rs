@@ -100,7 +100,7 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     match path {
         "/" | "/activities" | "/api/volume" | "/api/v1/prehled" => p("activities:read"),
         _ if path.starts_with("/api/v1/aktivity") => p("activities:read"),
-        _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") => p(if read { "plan:read" } else { "plan:write" }),
+        _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") || path.starts_with("/api/v1/zavody") => p(if read { "plan:read" } else { "plan:write" }),
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
         _ if path == "/ucet" || path.starts_with("/ucet/") => None,
@@ -1496,6 +1496,8 @@ mod tests {
         assert_eq!(po("/kalendar/blokace").as_deref(), Some("plan:write"));
         assert_eq!(g("/api/v1/kalendar").as_deref(), Some("plan:read"));
         assert_eq!(po("/api/v1/plan").as_deref(), Some("plan:write"));
+        assert_eq!(g("/api/v1/zavody").as_deref(), Some("plan:read"));
+        assert_eq!(po("/api/v1/zavody").as_deref(), Some("plan:write"));
         assert_eq!(required_permission(&Method::DELETE, "/api/v1/kalendar/blokace/x").as_deref(), Some("plan:write"));
         assert_eq!(g("/planovac").as_deref(), None, "jen /plan a /plan/…");
         // trenérka smí plán, ne aktivity; divák jen číst
