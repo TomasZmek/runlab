@@ -10,6 +10,10 @@
   import Zavody from './routes/Zavody.svelte';
   import Moduly from './routes/sprava/Moduly.svelte';
   import Joby from './routes/sprava/Joby.svelte';
+  import Ucet from './routes/sprava/Ucet.svelte';
+  import Uzivatele from './routes/sprava/Uzivatele.svelte';
+  import Tokeny from './routes/sprava/Tokeny.svelte';
+  import Audit from './routes/sprava/Audit.svelte';
   import Regenerace from './routes/m/Regenerace.svelte';
   import Vykonnost from './routes/m/Vykonnost.svelte';
   import Priprava from './routes/m/Priprava.svelte';
@@ -27,6 +31,10 @@
     ['/zavody', Zavody],
     ['/moduly', Moduly],
     ['/joby', Joby],
+    ['/ucet', Ucet],
+    ['/uzivatele', Uzivatele],
+    ['/tokeny', Tokeny],
+    ['/audit', Audit],
     ['/m/readiness', Regenerace],
     ['/m/progress', Vykonnost],
     ['/m/race-prep', Priprava],

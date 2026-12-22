@@ -50,6 +50,10 @@ const PORTED: &[(&str, &str)] = &[
     ("/zavody", "/app/zavody"),
     ("/moduly", "/app/moduly"),
     ("/joby", "/app/joby"),
+    ("/ucet", "/app/ucet"),
+    ("/uzivatele", "/app/uzivatele"),
+    ("/tokeny", "/app/tokeny"),
+    ("/audit", "/app/audit"),
     ("/m/readiness", "/app/m/readiness"),
     ("/m/progress", "/app/m/progress"),
     ("/m/race-prep", "/app/m/race-prep"),
@@ -78,7 +82,13 @@ pub fn nav(rt: &Runtime) -> Vec<NavItem> {
         .collect();
     if let Some(u) = auth::current() {
         let mut extra = |label: &str, href: &str| {
-            items.push(NavItem { label: label.into(), href: href.into(), group: "sprava", legacy: true });
+            let ported = PORTED.iter().find(|(old, _)| *old == href);
+            items.push(NavItem {
+                label: label.into(),
+                href: ported.map_or(href.to_string(), |(_, new)| new.to_string()),
+                group: "sprava",
+                legacy: ported.is_none(),
+            });
         };
         if u.allows("users:manage") {
             extra("Uživatelé", "/uzivatele");

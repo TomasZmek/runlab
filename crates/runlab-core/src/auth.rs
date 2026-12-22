@@ -38,6 +38,8 @@ const SESSION_SECS: i64 = 30 * 24 * 3600;
 const MAX_FAILED: u32 = 5;
 const LOCK_SECS: i64 = 15 * 60;
 const IP_MAX_FAILED: u32 = 20;
+mod api;
+
 const MIN_PASSWORD: usize = 10;
 const MAX_FORM: usize = 1 << 20;
 
@@ -103,7 +105,9 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
         _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") || path.starts_with("/api/v1/zavody") => p(if read { "plan:read" } else { "plan:write" }),
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
-        _ if path == "/ucet" || path.starts_with("/ucet/") => None,
+        _ if path == "/ucet" || path.starts_with("/ucet/") || path == "/api/v1/ucet" || path.starts_with("/api/v1/ucet/") => None,
+        _ if path.starts_with("/api/v1/uzivatele") || path == "/api/v1/audit" => p("users:manage"),
+        _ if path.starts_with("/api/v1/tokeny") => p("tokens:manage"),
         _ if path.starts_with("/api/v1/moduly") => p(if read { "modules:read" } else { "modules:manage" }),
         _ if path.starts_with("/api/v1/joby") => p(if read { "jobs:read" } else { "jobs:run" }),
         "/moduly" if read => p("modules:read"),
@@ -889,7 +893,8 @@ pub fn protect(auth: Arc<Auth>, page: PageFn, app: Router) -> Router {
         .route("/tokeny", get(tokens_page).post(token_create))
         .route("/tokeny/{id}/zrusit", post(token_revoke))
         .route("/audit", get(audit_page))
-        .with_state(cx.clone());
+        .with_state(cx.clone())
+        .merge(api::router(cx.clone()));
     public.merge(app).layer(middleware::from_fn_with_state(cx, guard))
 }
 
@@ -1207,6 +1212,9 @@ fn account_view_with(cx: &Ctx, msg: Option<(&str, bool)>, extra: &str) -> Html<S
 
 async fn account_2fa(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
     let Some(u) = current() else { return Redirect::to("/login").into_response() };
+    if u.token.is_some() {
+        return (StatusCode::FORBIDDEN, "účet jde měnit jen po přihlášení, ne API tokenem").into_response();
+    }
     let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
     let res: Result<(String, String)> = match get("action") {
         "start" => auth.totp_begin(&u.name).map(|_| (String::new(), String::new())),
@@ -1236,6 +1244,9 @@ async fn account_2fa(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String
 
 async fn account_submit(State(auth): State<Arc<Ctx>>, Form(f): Form<BTreeMap<String, String>>) -> Response {
     let Some(u) = current() else { return Redirect::to("/login").into_response() };
+    if u.token.is_some() {
+        return (StatusCode::FORBIDDEN, "účet jde měnit jen po přihlášení, ne API tokenem").into_response();
+    }
     let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
     let res = if get("new") != get("new2") {
         Err(anyhow!("nová hesla se neshodují"))
@@ -1500,6 +1511,12 @@ mod tests {
         assert_eq!(po("/api/v1/plan").as_deref(), Some("plan:write"));
         assert_eq!(g("/api/v1/zavody").as_deref(), Some("plan:read"));
         assert_eq!(g("/api/v1/moduly").as_deref(), Some("modules:read"));
+        assert_eq!(g("/api/v1/ucet").as_deref(), None);
+        assert_eq!(po("/api/v1/ucet/heslo").as_deref(), None);
+        assert_eq!(g("/api/v1/uzivatele").as_deref(), Some("users:manage"));
+        assert_eq!(po("/api/v1/uzivatele/x/heslo").as_deref(), Some("users:manage"));
+        assert_eq!(g("/api/v1/audit").as_deref(), Some("users:manage"));
+        assert_eq!(g("/api/v1/tokeny").as_deref(), Some("tokens:manage"));
         assert_eq!(po("/api/v1/moduly/sheet/zapnout").as_deref(), Some("modules:manage"));
         assert_eq!(g("/api/v1/joby").as_deref(), Some("jobs:read"));
         assert_eq!(po("/api/v1/joby/garmin-bridge/sync").as_deref(), Some("jobs:run"));
@@ -1663,6 +1680,63 @@ mod tests {
         // audit zaznamenal ruční synchronizaci tokenem, bez hodnoty tokenu
         let log = std::fs::read_to_string(dir.0.join("auth/audit.jsonl")).unwrap_or_default();
         assert!(!log.contains(&value));
+    }
+
+    #[tokio::test]
+    async fn api_spravy_a_ucet_tokenem() {
+        let dir = TempDir::new("auth-api");
+        let a = Auth::open(&dir.0.join("auth")).unwrap();
+        a.create_user("tomas", "dlouhe-heslo-1", Role::Admin).unwrap();
+        let (_, all) = a.create_token("tomas", "vse", vec!["*".into()], None).unwrap();
+        let app = app(&a);
+        let call = |method: &'static str, uri: &'static str, body: &'static str| {
+            let app = app.clone();
+            let tok = format!("Bearer {all}");
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, tok)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
+                let r = app.oneshot(req).await.unwrap();
+                (r.status(), text(r).await)
+            }
+        };
+        // účet jen z prohlížeče, ani token s * nesmí měnit heslo nebo druhý faktor
+        assert_eq!(call("GET", "/api/v1/ucet", "").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call("POST", "/api/v1/ucet/heslo", r#"{"old":"dlouhe-heslo-1","new":"jine-heslo-123","new2":"jine-heslo-123"}"#).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call("POST", "/api/v1/ucet/2fa", r#"{"action":"start"}"#).await.0, StatusCode::FORBIDDEN);
+        let legacy = axum::http::Request::builder()
+            .method("POST")
+            .uri("/ucet/2fa")
+            .header(header::AUTHORIZATION, format!("Bearer {all}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("action=start"))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(legacy).await.unwrap().status(), StatusCode::FORBIDDEN, "ani stará stránka");
+        assert!(a.users().unwrap()[0].totp_pending.is_none());
+
+        // správa: seznamy bez hesel a hodnot tokenů
+        let (st, users) = call("GET", "/api/v1/uzivatele", "").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(users.contains("\"tomas\"") && !users.contains("argon") && !users.contains("password\":\""));
+        let (st, toks) = call("GET", "/api/v1/tokeny", "").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(toks.contains("\"vse\"") && !toks.contains(&all), "hodnota tokenu se nevrací");
+        let (st, created) = call("POST", "/api/v1/tokeny", r#"{"name":"n8n","scope":["plan:read"],"days":30}"#).await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert!(created.contains(TOKEN_PREFIX), "nová hodnota jen v odpovědi na vytvoření");
+        assert_eq!(call("POST", "/api/v1/uzivatele", r#"{"name":"radka","role":"coach","password":"kratke"}"#).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call("POST", "/api/v1/uzivatele", r#"{"name":"radka","role":"coach","password":"dlouhe-heslo-2"}"#).await.0, StatusCode::CREATED);
+        let (st, reset) = call("POST", "/api/v1/uzivatele/radka/heslo", "").await;
+        assert_eq!(st, StatusCode::OK, "{reset}");
+        assert!(reset.contains("\"password\":\""));
+        assert_eq!(call("POST", "/api/v1/uzivatele/radka/neco", "").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call("GET", "/api/v1/audit", "").await.0, StatusCode::OK);
+        let log = std::fs::read_to_string(dir.0.join("auth/audit.jsonl")).unwrap_or_default();
+        assert!(log.contains("uzivatel-heslo") && !log.contains(&all));
     }
 
     #[test]
