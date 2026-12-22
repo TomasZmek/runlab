@@ -234,6 +234,18 @@ impl Runtime {
             .collect()
     }
 
+    /// Karty modulů pro přehled webové aplikace, jen ty, na které má uživatel oprávnění.
+    pub fn cards(&self) -> Vec<crate::module::Card> {
+        self.enabled()
+            .iter()
+            .flat_map(|m| {
+                let id = m.manifest().id;
+                m.cards(self).into_iter().map(move |c| crate::module::Card { module: id, ..c })
+            })
+            .filter(|c| c.permission.is_none_or(auth::may))
+            .collect()
+    }
+
     pub fn activity_panels(&self, activity_id: &str) -> Vec<Widget> {
         self.enabled()
             .iter()

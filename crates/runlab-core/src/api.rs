@@ -88,6 +88,13 @@ async fn me() -> Response {
     Json(Me { name: u.name.clone(), role: u.role.label().to_string(), csrf: u.csrf.clone(), can }).into_response()
 }
 
+async fn overview(State(rt): State<Arc<Runtime>>) -> Response {
+    match crate::overview::build(&rt, chrono::Local::now().date_naive()) {
+        Ok(o) => Json(o).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
 async fn nav_handler(State(rt): State<Arc<Runtime>>) -> Json<Vec<NavItem>> {
     Json(nav(&rt))
 }
@@ -95,7 +102,8 @@ async fn nav_handler(State(rt): State<Arc<Runtime>>) -> Json<Vec<NavItem>> {
 /// Routy API v1 a sestavené webové aplikace z adresáře `web_dir` (např. `web/dist`).
 pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
     let web = Arc::new(web_dir);
-    let api = Router::new().route("/api/v1/me", get(me)).route("/api/v1/nav", get(nav_handler)).with_state(rt);
+    let api = Router::new().route("/api/v1/me", get(me)).route("/api/v1/nav", get(nav_handler))
+        .route("/api/v1/prehled", get(overview)).with_state(rt);
     let app = Router::new()
         .route("/app", get(|| async { (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, "/app/")]) }))
         .route("/app/", get(index))

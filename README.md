@@ -119,6 +119,7 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /health` | `ok` (veřejné, pro healthcheck) |
 | `GET /app/…` | nová webová aplikace (sestavený `web/`); neznámá cesta bez přípony vrací `index.html` |
 | `GET /api/v1/me` | JSON: přihlášený uživatel, role, CSRF token pro zápisy, co smí (synchronizace, uživatelé, tokeny) |
+| `GET /api/v1/prehled` | JSON přehledu (oprávnění `activities:read`): týden plán proti skutečnosti s napárovanými aktivitami, čas v pohybu proti minulému týdnu, km po týdnech za rok (i týdny bez běhu), HRV / klidový tep / spánek (poslední hodnota, průměr 7 a 28 dní), nejbližší závod, poslední aktivity a karty modulů |
 | `GET /api/v1/nav` | JSON: menu podle zapnutých modulů a oprávnění, skupiny `trenink` / `analyza` / `sprava`; `legacy` = stránka je zatím jen v klasické verzi |
 
 Klasické stránky se renderují na serveru, bez JavaScriptu. Texty z Garminu se escapují. Nová aplikace (`/app`)

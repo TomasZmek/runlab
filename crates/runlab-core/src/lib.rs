@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod manual;
 mod migrate;
 pub mod module;
+pub mod overview;
 pub mod runtime;
 pub mod schema;
 pub mod settings;

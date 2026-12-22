@@ -111,7 +111,7 @@ pub fn pair(plans: &[Plan], acts: &[Act]) -> HashMap<String, (String, bool)> {
     out
 }
 
-fn load_acts(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Act>> {
+pub(crate) fn load_acts(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Act>> {
     let Some(df) = rt.store.read(&ACTIVITIES)? else { return Ok(vec![]) };
     let df = df.lazy().filter(col("date").gt_eq(lit(from)).and(col("date").lt_eq(lit(to)))).collect()?;
     let trust = rt.trust();
@@ -124,7 +124,7 @@ fn load_acts(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Act>> {
         .collect())
 }
 
-fn load_plans(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Plan>> {
+pub(crate) fn load_plans(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Plan>> {
     let Some(df) = rt.store.read(&PLAN_ENTRIES)? else { return Ok(vec![]) };
     let df = df
         .lazy()
@@ -149,7 +149,7 @@ fn load_blocks(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Block>> {
     Ok((0..df.height()).map(|i| (id[i].clone(), s[i].clone(), e[i].clone(), k[i].clone(), n[i].clone(), src[i].clone())).collect())
 }
 
-fn load_races(rt: &Runtime, from: &str, to: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn load_races(rt: &Runtime, from: &str, to: &str) -> Result<Vec<(String, String)>> {
     let Some(df) = rt.store.read(&RACES)? else { return Ok(vec![]) };
     let df = df.lazy().filter(col("date").gt_eq(lit(from)).and(col("date").lt_eq(lit(to)))).collect()?;
     let (d, n) = (col_str(&df, "date"), col_str(&df, "name"));
