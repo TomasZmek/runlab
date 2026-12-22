@@ -184,6 +184,11 @@ impl Runtime {
     }
 
     /// Pořadí důvěry zdrojů: z nastavení, jinak zapnuté zdroje v pořadí registrace a `manual`.
+    /// Netajná nastavení modulu uložená z webu (bez env a výchozích hodnot).
+    pub fn stored_config(&self, id: &str) -> BTreeMap<String, String> {
+        self.settings.read().unwrap().modules.get(id).map(|s| s.config.clone()).unwrap_or_default()
+    }
+
     pub fn trust(&self) -> Vec<String> {
         let s = self.settings.read().unwrap();
         if !s.trust.is_empty() {
@@ -580,6 +585,23 @@ mod tests {
         assert_eq!(status(&rt, "POST", "/moduly/test/vypnout").await, StatusCode::SEE_OTHER);
         assert_eq!(status(&rt, "GET", "/m/test").await, StatusCode::NOT_FOUND);
         assert!(!rt.nav().iter().any(|(l, _)| l == "Test"));
+    }
+
+    #[test]
+    fn api_modulu_nevraci_tajne_hodnoty() {
+        let dir = TempDir::new("rt-admin-api");
+        let rt = runtime(&dir, Some("tajne-heslo"));
+        rt.set_config("test", &BTreeMap::from([("url".into(), "http://x".into())])).unwrap();
+        rt.set_enabled("test", true).unwrap();
+        let d = crate::admin_api::modules_data(&rt);
+        let m = &d.modules[0];
+        assert_eq!((m.id, m.state), ("test", "enabled"));
+        let key = m.config.iter().find(|c| c.key == "key").unwrap();
+        assert!(key.secret && key.set && key.value.is_empty() && key.fallback.is_empty());
+        let url = m.config.iter().find(|c| c.key == "url").unwrap();
+        assert_eq!((url.value.as_str(), url.set), ("http://x", true));
+        let json = serde_json::to_string(&serde_json::json!({ "m": format!("{:?}", d.modules) })).unwrap();
+        assert!(!json.contains("tajne-heslo"), "tajná hodnota nesmí do API");
     }
 
     #[test]
