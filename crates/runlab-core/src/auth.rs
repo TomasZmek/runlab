@@ -99,6 +99,7 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     let p = |s: &str| Some(s.to_string());
     match path {
         "/" | "/activities" | "/api/volume" => p("activities:read"),
+        _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
         _ if path == "/ucet" || path.starts_with("/ucet/") => None,
         "/moduly" if read => p("modules:read"),
@@ -167,7 +168,7 @@ fn check_scope(scope: &[String]) -> Result<()> {
             || s.split_once(':').is_some_and(|(a, b)| {
                 !a.is_empty()
                     && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-                    && (b == "*" || (!b.is_empty() && b.chars().all(|c| c.is_ascii_lowercase() || c == '-')))
+                    && (b == "*" || (!b.is_empty() && b.chars().all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')))
             });
         if !ok {
             bail!("neplatné oprávnění „{s}“ (tvar oblast:akce, oblast:* nebo *)");
@@ -1487,6 +1488,9 @@ mod tests {
         assert_eq!(po("/plan/manual:1").as_deref(), Some("plan:write"));
         assert_eq!(po("/zavody").as_deref(), Some("plan:write"));
         assert_eq!(g("/kalendar").as_deref(), Some("plan:read"));
+        assert_eq!(po("/api/ingest/plan_entries").as_deref(), Some("ingest:plan_entries"));
+        assert!(check_scope(&["ingest:plan_entries".into()]).is_ok(), "akce s podtržítkem (název tabulky)");
+        assert!(Role::Athlete.allows("ingest:plan_entries") && !Role::Coach.allows("ingest:plan_entries"));
         assert_eq!(po("/kalendar/blokace").as_deref(), Some("plan:write"));
         assert_eq!(g("/planovac").as_deref(), None, "jen /plan a /plan/…");
         // trenérka smí plán, ne aktivity; divák jen číst

@@ -96,6 +96,7 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET/POST /plan`, `/plan/{id}` | plán: nadcházející a posledních 8 týdnů, přidání, stav / RPE / pocity / vazba na aktivitu |
 | `GET/POST /zavody` | závody: datum, vzdálenost, cílový čas, odpočet dní |
 | `GET /kalendar?mesic=RRRR-MM`, `POST /kalendar/blokace` | kalendář plán vs. skutečnost po týdnech, automatické párování aktivit s plánem, blokace (dovolená, služebka, nemoc) |
+| `POST /api/ingest/{tabulka}` | zápis řádků do kanonické tabulky z n8n či skriptu (token `ingest:<tabulka>`, viz níže) |
 | `POST /sync` | spustí hned všechny joby zapnutých modulů |
 | `GET /joby` | joby modulů, ruční spuštění (`POST /joby/<modul>/<job>/spustit`), historie běhů |
 | `GET /moduly` | moduly: stav, zapnutí/vypnutí, netajná nastavení, pořadí důvěry zdrojů |
@@ -130,6 +131,12 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 - **API tokeny** (stránka Tokeny, správce) pro n8n a skripty: hlavička `Authorization: Bearer rl_…`,
   rozsah oprávnění (`activities:read`, `jobs:run`, `oblast:*`…), volitelná platnost. Token nesmí víc než role
   uživatele, který ho vytvořil; ukládá se jen otisk, hodnota se ukáže jednou. CSRF se u tokenu nekontroluje.
+- **Ingest API** pro data, která runlab sám nestahuje (plán z tabulky přes n8n, jiné hodinky, váha…):
+  `POST /api/ingest/<tabulka>` s tokenem `ingest:<tabulka>` a tělem
+  `{"source": "n8n-sheet", "rows": [{"external_id": "2026-01-05", "date": "2026-01-05", "text": "10 km volně"}]}`.
+  Řádky se ověří proti schématu (neznámý sloupec, špatný typ, chybějící klíč nebo duplicita = 400 a nezapíše se nic),
+  `athlete_id` a `id` (`source:external_id`) doplní jádro, opakované poslání stejné řádky přepíše. `source` nesmí být
+  `manual` ani id modulu; `job_runs` přes ingest nejde; max. 5000 řádků. Odpověď `{"table", "source", "rows"}`, každý zápis v auditu.
 - **Audit** (stránka Audit, správce): přihlášení i neúspěšná, změny účtů, rolí, tokenů a modulů, ruční
   spuštění jobů. Bez hesel, tokenů a dat; `data/auth/audit.jsonl`.
 - **Obnova přístupu:** v terminálu kontejneru `runlab admin reset-password <jméno>` (vypíše nové heslo,

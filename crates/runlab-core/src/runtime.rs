@@ -248,7 +248,8 @@ impl Runtime {
             .with_state(self.clone())
             .merge(crate::manual::router(self.clone()))
             .merge(crate::calendar::router(self.clone()))
-            .merge(crate::detail::router(self.clone()));
+            .merge(crate::detail::router(self.clone()))
+            .merge(crate::ingest::router(self.clone()));
         for m in &self.modules {
             if let Some(mr) = m.router(self.clone()) {
                 let id = m.manifest().id;
