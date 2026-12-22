@@ -178,7 +178,7 @@
     <section class="card" aria-label="Týden">
       <div class="sec-head">
         <h2>Plán a skutečnost</h2>
-        <a href="/kalendar" class="more">Kalendář</a>
+        <a href="/app/kalendar" class="more" onclick={link}>Kalendář</a>
       </div>
       <div class="week">
         {#each data.week.days as d (d.date)}

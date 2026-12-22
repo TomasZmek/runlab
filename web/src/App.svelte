@@ -6,6 +6,7 @@
   import NotFound from './routes/NotFound.svelte';
   import Aktivity from './routes/Aktivity.svelte';
   import Aktivita from './routes/Aktivita.svelte';
+  import Kalendar from './routes/Kalendar.svelte';
   import Regenerace from './routes/m/Regenerace.svelte';
   import Vykonnost from './routes/m/Vykonnost.svelte';
   import Priprava from './routes/m/Priprava.svelte';
@@ -18,6 +19,7 @@
     ['/', Prehled],
     ['/aktivity', Aktivity],
     ['/aktivity/:id', Aktivita],
+    ['/kalendar', Kalendar],
     ['/m/readiness', Regenerace],
     ['/m/progress', Vykonnost],
     ['/m/race-prep', Priprava],
