@@ -135,15 +135,32 @@
             {#if d.block}<div class="bl">{d.block.label}</div>{/if}
             {#each d.races as r (r)}<div class="race">🏁 {r}</div>{/each}
             {#each d.plans as p (p.id)}
-              <button
-                class={['plan', p.state, { nowatch: p.in_watch === false }]}
-                title="{stateLabel[p.state]}{p.in_watch === false ? ' · není v hodinkách' : ''}{p.feeling ? ' · ' + p.feeling : ''}"
-                onclick={() => openPlan(p, d.date)}
-                disabled={!data.can_write}
-              >
-                <i aria-hidden="true"></i><span>{p.text}</span>
-                <span class="sr-only">({stateLabel[p.state]}{p.in_watch === false ? ', není v hodinkách' : ''})</span>
-              </button>
+              <div class={['pc', p.state, { nowatch: p.in_watch === false }]}>
+                <button
+                  class="plan"
+                  title="{stateLabel[p.state]}{p.in_watch === false ? ' · není v hodinkách' : ''}{p.feeling ? ' · ' + p.feeling : ''}"
+                  onclick={() => openPlan(p, d.date)}
+                  disabled={!data.can_write}
+                >
+                  <i aria-hidden="true"></i><span>{p.text}</span>
+                  <span class="sr-only">({stateLabel[p.state]}{p.in_watch === false ? ', není v hodinkách' : ''})</span>
+                </button>
+                {#if p.watch || p.act}
+                  <div class="pf">
+                    {#if p.watch}
+                      <span class="pw" title="V hodinkách: {p.watch.name}">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={watchIcon} /></svg>{#if !p.act}<span aria-hidden="true">v hodinkách</span>{/if}<span class="sr-only">V hodinkách: {p.watch.name}</span>
+                      </span>
+                    {/if}
+                    {#if p.act}
+                      <a class={['act', p.act.group]} href="/app/aktivity/{encodeURIComponent(p.act.id)}" onclick={link} title="Splněno: {p.act.name}">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons[p.act.group]} /></svg>
+                        {p.act.km ? num(p.act.km, 1) + ' km' : p.act.name}
+                      </a>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
             {/each}
             {#each d.watch as wt, i (i)}
               <div class="watch" title="V kalendáři Garminu: {wt.name}">
@@ -344,10 +361,44 @@
     padding: 4px 6px;
     border: 0;
     border-radius: 6px;
-    background: var(--line-soft);
+    background: transparent;
     color: var(--text);
     cursor: pointer;
     min-width: 0;
+    width: 100%;
+  }
+  /* karta tréninku: plán + trénink v hodinkách + splněná aktivita (#127) */
+  .pc {
+    border-radius: 6px;
+    background: var(--line-soft);
+    min-width: 0;
+  }
+  .pf {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 4px 3px 18px;
+    min-width: 0;
+  }
+  .pf .act {
+    padding: 1px 4px;
+  }
+  .pw {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 2px;
+    font-size: 0.6875rem;
+    color: var(--info);
+  }
+  .pw svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .plan:disabled {
     cursor: default;
@@ -369,21 +420,21 @@
     margin-top: 4px;
     background: var(--muted);
   }
-  .plan.done {
+  .pc.done {
     background: color-mix(in srgb, var(--ok) 12%, transparent);
   }
   .done i,
   .legend i.done {
     background: var(--ok);
   }
-  .plan.missed {
+  .pc.missed {
     background: color-mix(in srgb, var(--warn) 12%, transparent);
   }
   .missed i,
   .legend i.missed {
     background: var(--warn);
   }
-  .plan.skipped span {
+  .pc.skipped .plan span {
     text-decoration: line-through;
     color: var(--muted);
   }
@@ -391,8 +442,10 @@
   .legend i.skipped {
     background: var(--bad);
   }
-  .plan.rest {
+  .pc.rest {
     background: none;
+  }
+  .pc.rest .plan {
     color: var(--muted);
   }
   .rest i,
@@ -404,7 +457,7 @@
   .legend i.planned {
     background: var(--info);
   }
-  .plan.nowatch {
+  .pc.nowatch {
     box-shadow: inset 0 0 0 1.5px var(--warn);
   }
   .legend i.nowatch-l {
