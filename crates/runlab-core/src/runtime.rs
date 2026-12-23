@@ -209,6 +209,7 @@ impl Runtime {
             ("Aktivity".into(), "/activities".into()),
             ("Kalendář".into(), "/kalendar".into()),
             ("Závody".into(), "/zavody".into()),
+            ("Zóny".into(), "/zony".into()),
         ];
         for m in self.enabled() {
             let mf = m.manifest();

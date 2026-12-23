@@ -102,7 +102,8 @@ pub fn required_permission(method: &Method, path: &str) -> Option<String> {
     match path {
         "/" | "/activities" | "/api/volume" | "/api/v1/prehled" => p("activities:read"),
         _ if path.starts_with("/api/v1/aktivity") => p(if read { "activities:read" } else { "activities:write" }),
-        _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") || path.starts_with("/api/v1/zavody") => p(if read { "plan:read" } else { "plan:write" }),
+        _ if path.starts_with("/api/v1/kalendar") || path.starts_with("/api/v1/plan") || path.starts_with("/api/v1/zavody")
+            || path.starts_with("/api/v1/zony") => p(if read { "plan:read" } else { "plan:write" }),
         _ if path.starts_with("/api/ingest/") => Some(format!("ingest:{}", &path["/api/ingest/".len()..])),
         "/odhlasit" => None,
         _ if path == "/ucet" || path.starts_with("/ucet/") || path == "/api/v1/ucet" || path.starts_with("/api/v1/ucet/") => None,
@@ -983,15 +984,15 @@ struct NextQ {
 }
 
 fn login_form(next: &str, msg: Option<&str>) -> Html<String> {
-    let msg = msg.map(|m| format!("<p class=\"err\">{}</p>", esc(m))).unwrap_or_default();
+    let msg = msg.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", esc(m))).unwrap_or_default();
     auth_page(
         "Přihlášení",
         format!(
-            "<h2>Přihlášení</h2>{msg}<form method=\"post\" action=\"/login\">\
-             <input type=\"hidden\" name=\"next\" value=\"{}\">\
-             <p><label>Jméno<br><input name=\"name\" autocomplete=\"username\" autofocus required></label></p>\
-             <p><label>Heslo<br><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label></p>\
-             <p><button>Přihlásit</button></p></form>",
+            "<h1>Přihlášení</h1><p class=\"lead\">Přihlas se ke svému tréninkovému deníku.</p>{msg}\
+             <form method=\"post\" action=\"/login\"><input type=\"hidden\" name=\"next\" value=\"{}\">\
+             <label>Jméno<input name=\"name\" autocomplete=\"username\" autocapitalize=\"none\" autofocus required></label>\
+             <label>Heslo<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\
+             <button>Přihlásit</button></form>",
             esc(next)
         ),
     )
@@ -1054,15 +1055,15 @@ async fn login_result(res: Result<String, LoginError>, next: &str, secure: bool,
 }
 
 fn code_form(ticket: &str, next: &str, msg: Option<&str>) -> Html<String> {
-    let msg = msg.map(|m| format!("<p class=\"err\">{}</p>", esc(m))).unwrap_or_default();
+    let msg = msg.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", esc(m))).unwrap_or_default();
     auth_page(
         "Ověřovací kód",
         format!(
-            "<h2>Ověřovací kód</h2>{msg}<form method=\"post\" action=\"/login/kod\">\
+            "<h1>Ověřovací kód</h1><p class=\"lead\">Opiš kód z aplikace v telefonu, nebo použij záložní kód.</p>{msg}\
+             <form method=\"post\" action=\"/login/kod\">\
              <input type=\"hidden\" name=\"ticket\" value=\"{}\"><input type=\"hidden\" name=\"next\" value=\"{}\">\
-             <p><label>Kód z aplikace (6 číslic) nebo záložní kód<br>\
-             <input name=\"code\" autocomplete=\"one-time-code\" inputmode=\"numeric\" autofocus required></label></p>\
-             <p><button>Ověřit</button></p></form>",
+             <label>Kód<input name=\"code\" autocomplete=\"one-time-code\" inputmode=\"numeric\" autofocus required></label>\
+             <button>Ověřit</button></form>",
             esc(ticket),
             esc(next)
         ),
@@ -1091,18 +1092,18 @@ async fn logout(State(auth): State<Arc<Ctx>>, headers: HeaderMap) -> Response {
 }
 
 fn setup_form(msg: Option<&str>) -> Html<String> {
-    let msg = msg.map(|m| format!("<p class=\"err\">{}</p>", esc(m))).unwrap_or_default();
+    let msg = msg.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", esc(m))).unwrap_or_default();
     auth_page(
         "První spuštění",
         format!(
-            "<h2>První spuštění: vytvoření správce</h2>{msg}\
-             <p class=\"mut\">Jednorázový kód najdeš v logu kontejneru runlab (řádek „jednorázový kód“).</p>\
+            "<h1>Vítej v runlabu</h1><p class=\"lead\">První spuštění: vytvoř účet správce.</p>{msg}\
              <form method=\"post\" action=\"/prvni-spusteni\">\
-             <p><label>Jednorázový kód<br><input name=\"code\" autocomplete=\"off\" required></label></p>\
-             <p><label>Jméno<br><input name=\"name\" autocomplete=\"username\" required></label></p>\
-             <p><label>Heslo (aspoň {MIN_PASSWORD} znaků)<br><input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
-             <p><label>Heslo znovu<br><input name=\"password2\" type=\"password\" autocomplete=\"new-password\" required></label></p>\
-             <p><button>Vytvořit správce</button></p></form>"
+             <label>Jednorázový kód<input name=\"code\" autocomplete=\"off\" autocapitalize=\"none\" autofocus required></label>\
+             <label>Jméno<input name=\"name\" autocomplete=\"username\" autocapitalize=\"none\" required></label>\
+             <label>Heslo (aspoň {MIN_PASSWORD} znaků)<input name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"{MIN_PASSWORD}\" required></label>\
+             <label>Heslo znovu<input name=\"password2\" type=\"password\" autocomplete=\"new-password\" required></label>\
+             <button>Vytvořit správce</button></form>\
+             <p class=\"hint\">Kód najdeš v logu kontejneru <code>runlab</code> (řádek „jednorázový kód“).</p>"
         ),
     )
 }
@@ -1196,6 +1197,8 @@ mod tests {
         assert_eq!(g("/api/v1/joby").as_deref(), Some("jobs:read"));
         assert_eq!(po("/api/v1/joby/garmin-bridge/sync").as_deref(), Some("jobs:run"));
         assert_eq!(po("/api/v1/zavody").as_deref(), Some("plan:write"));
+        assert_eq!(g("/api/v1/zony").as_deref(), Some("plan:read"));
+        assert_eq!(required_permission(&Method::DELETE, "/api/v1/zony/2026-01-01").as_deref(), Some("plan:write"));
         assert_eq!(required_permission(&Method::DELETE, "/api/v1/kalendar/blokace/x").as_deref(), Some("plan:write"));
         assert_eq!(g("/planovac").as_deref(), None, "jen /plan a /plan/…");
         // trenérka smí plán, ne aktivity; divák jen číst

@@ -2,6 +2,7 @@
   import { get } from '../../lib/api';
   import { num, change, dm } from '../../lib/format';
   import TrendChart from '../../components/TrendChart.svelte';
+  import { link } from '../../lib/router.svelte';
 
   type Metric = { key: string; label: string; unit: string; week: number | null; base: number | null; higher_better: boolean };
   type Day = { date: string; load: number; acwr: number | null; hrv: number | null; rhr: number | null; body_battery: number | null; sleep_h: number | null };
@@ -18,6 +19,7 @@
     days: Day[];
     rest_hr: number;
     max_hr: number;
+    max_hr_source: string;
   };
 
   const load = get<Data>('/m/readiness/data');
@@ -87,7 +89,8 @@
   </section>
 
   <p class="muted small foot">
-    Zátěž je TRIMP z průměrného tepu (klidový {num(d.rest_hr)}, maximální {num(d.max_hr)}); aktivita bez tepu se počítá jako lehká.
+    Zátěž je TRIMP z průměrného tepu (klidový {num(d.rest_hr)}, maximální {num(d.max_hr)} – {d.max_hr_source}, každá aktivita
+    s maximem platným v její den; <a href="/app/zony" onclick={link}>Zóny</a>). Aktivita bez tepu se počítá jako lehká.
     Je to orientační ukazatel, ne lékařská rada.
   </p>
 {:catch e}

@@ -233,3 +233,65 @@ pub fn predictions(v: &Value, today: NaiveDate) -> Option<(String, Vec<(&'static
         PREDICTIONS.iter().filter_map(|(k, g)| Some((*k, f(latest, g).filter(|s| *s > 0.0 && *s < 86_400.0)?))).collect();
     (!vals.is_empty()).then(|| (day.to_string(), vals))
 }
+
+/// Cíl v `workout_status` pro kalendář Garminu.
+pub const WATCH_TARGET: &str = "garmin";
+
+/// Trénink naplánovaný v kalendáři Garminu.
+#[derive(Debug, PartialEq)]
+pub struct Scheduled {
+    pub schedule_id: String,
+    pub workout_id: Option<String>,
+    pub date: String,
+    pub name: Option<String>,
+    pub sport: Option<String>,
+}
+
+/// První nalezená hodnota (text nebo číslo) z několika možných cest.
+fn first(v: &Value, paths: &[&str]) -> Option<String> {
+    paths.iter().find_map(|p| match v.pointer(p)? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+/// Odpověď `/calendar` (garminconnect `get_scheduled_workouts_by_period`). Tvar není garantovaný:
+/// bere seznam, nebo první seznam uvnitř objektu; položky bez data nebo id přeskočí.
+pub fn scheduled(v: &Value) -> Vec<Scheduled> {
+    let items: &[Value] = match v {
+        Value::Array(a) => a,
+        Value::Object(o) => o.values().find_map(Value::as_array).map(Vec::as_slice).unwrap_or(&[]),
+        _ => &[],
+    };
+    items
+        .iter()
+        .filter(|it| it.get("itemType").and_then(Value::as_str).is_none_or(|t| t == "workout"))
+        .filter_map(|it| {
+            let date = first(it, &["/date", "/calendarDate", "/scheduledDate"])?;
+            let date = date.get(..10).filter(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())?.to_string();
+            Some(Scheduled {
+                schedule_id: first(it, &["/workoutScheduleId", "/scheduleId", "/id"])?,
+                workout_id: first(it, &["/workoutId", "/workout/workoutId"]),
+                date,
+                name: first(it, &["/workoutName", "/title", "/workout/workoutName"]),
+                sport: first(it, &["/sportTypeKey", "/sportType/sportTypeKey", "/workout/sportType/sportTypeKey"]),
+            })
+        })
+        .collect()
+}
+
+/// Řádky `workout_status` pro tréninky v kalendáři Garminu (`state` = `scheduled`).
+pub fn scheduled_df(items: &[Scheduled]) -> Result<DataFrame> {
+    let s = |f: &dyn Fn(&Scheduled) -> Option<String>| items.iter().map(f).collect::<Vec<_>>();
+    Ok(df!(
+        "athlete_id" => vec![DEFAULT_ATHLETE; items.len()],
+        "workout_id" => s(&|x| Some(format!("garmin-cal:{}", x.schedule_id))),
+        "target" => vec![WATCH_TARGET; items.len()],
+        "external_id" => s(&|x| x.workout_id.clone()),
+        "date" => s(&|x| Some(x.date.clone())),
+        "state" => vec!["scheduled"; items.len()],
+        "name" => s(&|x| x.name.clone()),
+        "sport" => s(&|x| x.sport.clone()),
+    )?)
+}

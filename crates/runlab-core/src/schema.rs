@@ -181,10 +181,13 @@ pub static WORKOUTS: Table = Table {
     ],
 };
 
-/// Kde je trénink (např. kalendář Garminu). `state`: pending | sent | failed.
+/// Kde je trénink (např. kalendář Garminu). `state`: pending | sent | failed | scheduled.
+/// `scheduled` = trénink naplánovaný v kalendáři Garminu (načtený z mostu, i když ho tam poslal
+/// někdo jiný, např. n8n); `workout_id` je pak `garmin-cal:<id naplánování>`, `external_id` id tréninku.
+/// Verze 2 přidala `name` a `sport` (starší soubor je doplní prázdné).
 pub static WORKOUT_STATUS: Table = Table {
     name: "workout_status",
-    version: 1,
+    version: 2,
     key: &["athlete_id", "workout_id", "target"],
     columns: &[
         i("athlete_id"),
@@ -195,6 +198,8 @@ pub static WORKOUT_STATUS: Table = Table {
         t("state"),
         t("sent_at"),
         t("error"),
+        t("name"),
+        t("sport"),
     ],
 };
 
@@ -246,6 +251,38 @@ pub static PROFILE: Table = Table {
     ],
 };
 
+/// Měření složení těla (bioimpedance), jedno za den a zdroj. Hmotnosti v kg.
+pub static BODY_COMPOSITION: Table = Table {
+    name: "body_composition",
+    version: 1,
+    key: &["athlete_id", "id"],
+    columns: &[
+        t("id"),
+        i("athlete_id"),
+        t("source"),
+        t("date"),
+        f("weight_kg"),
+        f("height_cm"),
+        f("bmi"),
+        f("body_fat_pct"),
+        f("fat_mass_kg"),
+        f("lean_mass_kg"),
+        f("muscle_mass_kg"),
+        f("water_kg"),
+        f("protein_kg"),
+        f("minerals_kg"),
+        f("visceral_level"),
+        f("visceral_area_cm2"),
+        f("waist_cm"),
+        f("whr"),
+        f("bmr_kcal"),
+        f("tee_kcal"),
+        f("body_age"),
+        f("impedance"),
+        t("note"),
+    ],
+};
+
 pub static EXPENSES: Table = Table {
     name: "expenses",
     version: 1,
@@ -291,6 +328,7 @@ pub static TABLES: &[&Table] = &[
     &CALENDAR_BLOCKS,
     &PROFILE,
     &EXPENSES,
+    &BODY_COMPOSITION,
     &JOB_RUNS,
 ];
 

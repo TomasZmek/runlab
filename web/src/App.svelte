@@ -9,6 +9,7 @@
   import Aktivita from './routes/Aktivita.svelte';
   import Kalendar from './routes/Kalendar.svelte';
   import Zavody from './routes/Zavody.svelte';
+  import Zony from './routes/Zony.svelte';
   import Moduly from './routes/sprava/Moduly.svelte';
   import Joby from './routes/sprava/Joby.svelte';
   import Ucet from './routes/sprava/Ucet.svelte';
@@ -20,6 +21,7 @@
   import Priprava from './routes/m/Priprava.svelte';
   import Naklady from './routes/m/Naklady.svelte';
   import Tabulka from './routes/m/Tabulka.svelte';
+  import Telo from './routes/m/Telo.svelte';
   import type { Component } from 'svelte';
 
   const ready = Promise.all([loadMe(), get<NavItem[]>('/api/v1/nav')]);
@@ -31,6 +33,7 @@
     ['/aktivity/:id', Aktivita],
     ['/kalendar', Kalendar],
     ['/zavody', Zavody],
+    ['/zony', Zony],
     ['/moduly', Moduly],
     ['/joby', Joby],
     ['/ucet', Ucet],
@@ -42,6 +45,7 @@
     ['/m/race-prep', Priprava],
     ['/m/costs', Naklady],
     ['/m/sheet', Tabulka],
+    ['/m/body', Telo],
   ];
   const current = $derived.by((): { page: Component<any>; params: Record<string, string> } => {
     for (const [pattern, page] of pages) {

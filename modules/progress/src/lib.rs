@@ -2,7 +2,8 @@
 //!
 //! Jen pohled nad aktivitami a profilem. Ukazuje predikce závodních časů z Garminu (`pred_*` v profilu,
 //! s historií) vedle osobních rekordů a temp z dotazníku trenérky, VO2max z aktivit, tempo běhů
-//! v aerobním pásmu tepu (70–80 % maxima) po měsících, měsíční objem a dlouhé běhy.
+//! v aerobním pásmu tepu (Z2 z laktátového testu platného v den běhu, bez testu 70–80 % maxima)
+//! po měsících, měsíční objem a dlouhé běhy.
 use anyhow::Result;
 use axum::{
     extract::State,
@@ -18,6 +19,7 @@ use runlab_core::{
     runtime::Runtime,
     schema::{ACTIVITIES, PROFILE},
     web::{col_f64, col_str, hms},
+    zones::{Band, Timeline},
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -63,13 +65,11 @@ fn date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
 }
 
-/// Běhy s délkou i časem a nejvyšší naměřený tep (ze všech aktivit).
-pub fn runs(rt: &Runtime) -> Result<(Vec<Run>, f64)> {
-    let Some(df) = rt.store.read(&ACTIVITIES)? else { return Ok((vec![], 0.0)) };
+/// Běhy s délkou i časem, vzestupně podle data.
+pub fn runs(rt: &Runtime) -> Result<Vec<Run>> {
+    let Some(df) = rt.store.read(&ACTIVITIES)? else { return Ok(vec![]) };
     let (d, ty) = (col_str(&df, "date"), col_str(&df, "type"));
-    let (dist, dur, hr, mx, vo2) =
-        (col_f64(&df, "distance_m"), col_f64(&df, "duration_s"), col_f64(&df, "avg_hr"), col_f64(&df, "max_hr"), col_f64(&df, "vo2max"));
-    let measured_max = mx.iter().flatten().cloned().filter(|v| *v < 230.0).fold(0.0, f64::max);
+    let (dist, dur, hr, vo2) = (col_f64(&df, "distance_m"), col_f64(&df, "duration_s"), col_f64(&df, "avg_hr"), col_f64(&df, "vo2max"));
     let mut out: Vec<Run> = (0..df.height())
         .filter(|i| RUN_TYPES.contains(&ty[*i].as_str()))
         .filter_map(|i| {
@@ -83,7 +83,7 @@ pub fn runs(rt: &Runtime) -> Result<(Vec<Run>, f64)> {
         })
         .collect();
     out.sort_by_key(|r| r.date);
-    Ok((out, measured_max))
+    Ok(out)
 }
 
 /// Historie profilu: klíč → [(platnost od, hodnota)] vzestupně; řetězce bez uvozovek.
@@ -138,19 +138,19 @@ pub fn monthly_volume(runs: &[Run], months: &[String]) -> Vec<(f64, usize, f64)>
         .collect()
 }
 
-/// Aerobní pásmo tepu: 70–80 % maxima.
-pub fn aerobic_band(max_hr: f64) -> (f64, f64) {
-    (0.7 * max_hr, 0.8 * max_hr)
-}
-
-/// Průměrné tempo (s/km, vážené vzdáleností) běhů v pásmu tepu po měsících; `None` bez takových běhů.
-pub fn pace_at_hr(runs: &[Run], months: &[String], band: (f64, f64)) -> Vec<Option<f64>> {
+/// Průměrné tempo (s/km, vážené vzdáleností) běhů v aerobním pásmu po měsících; `None` bez takových běhů.
+/// `band` dává pásmo (od, do) platné v den běhu, takže po novém laktátovém testu se počítá podle nového.
+pub fn pace_at_hr(runs: &[Run], months: &[String], band: impl Fn(NaiveDate) -> (f64, f64)) -> Vec<Option<f64>> {
     months
         .iter()
         .map(|m| {
             let (dist, time) = runs
                 .iter()
-                .filter(|r| &month_of(r.date) == m && r.avg_hr.is_some_and(|h| h >= band.0 && h <= band.1))
+                .filter(|r| &month_of(r.date) == m)
+                .filter(|r| {
+                    let (lo, hi) = band(r.date);
+                    r.avg_hr.is_some_and(|h| h >= lo && h < hi)
+                })
                 .fold((0.0, 0.0), |(d, t), r| (d + r.distance_m, t + r.duration_s));
             (dist > 0.0).then(|| time / (dist / 1000.0))
         })
@@ -199,20 +199,18 @@ pub struct Data {
     pub vo2max_3m: Option<f64>,
     /// VO2max z běhů za poslední rok: (datum, hodnota).
     pub vo2_history: Vec<(String, f64)>,
-    pub aerobic_band: (f64, f64),
-    pub max_hr: f64,
+    /// Aerobní pásmo platné dnes (Z2 z laktátového testu, jinak 70–80 % max. tepu) a jeho původ.
+    pub aerobic_band: Band,
+    /// Bylo pásmo v posledních měsících různé (nový test)? Pak se každý běh počítá podle svého dne.
+    pub band_changed: bool,
     pub long_km: f64,
     pub months: Vec<Month>,
 }
 
 pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
-    let (runs, measured_max) = runs(rt)?;
+    let runs = runs(rt)?;
     let h = profile_history(rt);
-    let max_hr = latest(&h, "max_hr").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 100.0).unwrap_or(if measured_max > 100.0 {
-        measured_max
-    } else {
-        190.0
-    });
+    let tl = Timeline::load(rt);
     let ago = today - Duration::days(91);
     let num = |s: &str| s.parse::<f64>().ok();
     let predictions = DISTANCES
@@ -233,16 +231,21 @@ pub fn data(rt: &Runtime, today: NaiveDate) -> Result<Data> {
         .collect();
     let year_ago = today - Duration::days(365);
     let months = months_back(today, MONTHS);
-    let band = aerobic_band(max_hr);
-    let paces = pace_at_hr(&runs, &months, band);
+    let band_at = |d: NaiveDate| {
+        let b = tl.aerobic(&d.to_string());
+        (b.lo, b.hi)
+    };
+    let paces = pace_at_hr(&runs, &months, band_at);
+    let first = months.first().and_then(|m| NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d").ok()).unwrap_or(today);
+    let band_changed = band_at(first) != band_at(today);
     let vol = monthly_volume(&runs, &months);
     Ok(Data {
         predictions,
         vo2max: vo2_at(&runs, today),
         vo2max_3m: vo2_at(&runs, ago),
         vo2_history: runs.iter().filter(|r| r.date >= year_ago).filter_map(|r| Some((r.date.to_string(), r.vo2max?))).collect(),
-        aerobic_band: band,
-        max_hr,
+        aerobic_band: tl.aerobic(&today.to_string()),
+        band_changed,
         long_km: LONG_KM,
         months: months
             .iter()
@@ -273,7 +276,7 @@ impl Module for Progress {
 
     fn cards(&self, rt: &Runtime) -> Vec<Card> {
         let today = Local::now().date_naive();
-        let Some((r, _)) = runs(rt).ok() else { return vec![] };
+        let Some(r) = runs(rt).ok() else { return vec![] };
         let Some(v) = vo2_at(&r, today) else { return vec![] };
         let before = vo2_at(&r, today - chrono::Duration::days(91));
         let (note, tone) = match before {
@@ -330,13 +333,15 @@ mod tests {
         let v = monthly_volume(&runs, &months);
         assert_eq!(v[0], (28.0, 1, 18.0));
         assert_eq!(v[1], (0.0, 0, 0.0));
-        let band = aerobic_band(200.0);
-        assert_eq!(band, (140.0, 160.0));
-        let p = pace_at_hr(&runs, &months, band);
+        let fixed = pace_at_hr(&runs, &months, |_| (140.0, 160.0));
         // leden: (3300 + 6480) s / 28 km
-        assert!((p[0].unwrap() - 9780.0 / 28.0).abs() < 1e-9);
-        assert_eq!(p[1], None);
-        assert_eq!(p[2], Some(300.0));
+        assert!((fixed[0].unwrap() - 9780.0 / 28.0).abs() < 1e-9);
+        assert_eq!(fixed[1], None);
+        assert_eq!(fixed[2], Some(300.0), "170 je mimo pásmo");
+        // od března nový test s pásmem 145–175: 144 vypadne, 170 se počítá; leden se nemění
+        let p = pace_at_hr(&runs, &months, |d| if d < self::d(2026, 3, 1) { (140.0, 160.0) } else { (145.0, 175.0) });
+        assert_eq!(p[0], fixed[0]);
+        assert_eq!(p[2], Some(270.0));
         assert_eq!(vo2_at(&runs, d(2026, 2, 1)), Some(50.0));
         assert_eq!(vo2_at(&runs, d(2026, 3, 31)), Some(52.0));
         assert_eq!(vo2_at(&runs, d(2025, 12, 31)), None);
@@ -370,7 +375,7 @@ mod tests {
             .unwrap();
         let h = profile_history(&rt);
         assert_eq!(latest(&h, "pred_half"), Some("6800"));
-        let (r, _) = runs(&rt).unwrap();
+        let r = runs(&rt).unwrap();
         assert_eq!(r.len(), 1, "kolo se nepočítá");
         let d = data(&rt, today).unwrap();
         let _ = std::fs::remove_dir_all(dir);
