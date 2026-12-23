@@ -234,6 +234,25 @@ pub fn predictions(v: &Value, today: NaiveDate) -> Option<(String, Vec<(&'static
     (!vals.is_empty()).then(|| (day.to_string(), vals))
 }
 
+/// Nastavení tepových zón z `/hr-zones` (seznam profilů podle sportu): přednostně běh, jinak výchozí.
+/// Vrací spodní hranice Z1–Z5, max. tep a popis (sport, metoda). `None`, když hranice nedávají smysl.
+pub fn hr_zones(v: &Value) -> Option<([f64; 5], Option<f64>, String)> {
+    let items = v.as_array()?;
+    let pick = |sport: &str| items.iter().find(|i| i.get("sport").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(sport)));
+    let z = pick("RUNNING").or_else(|| pick("DEFAULT")).or(items.first())?;
+    let mut from = [0.0; 5];
+    for (i, b) in from.iter_mut().enumerate() {
+        *b = f(z, &format!("zone{}Floor", i + 1))?;
+    }
+    if !from.iter().all(|b| (30.0..=250.0).contains(b)) || !from.windows(2).all(|w| w[0] < w[1]) {
+        return None;
+    }
+    let max = f(z, "maxHeartRateUsed").filter(|m| *m > from[4] && *m <= 250.0);
+    let sport = z.get("sport").and_then(Value::as_str).unwrap_or("?");
+    let method = z.get("trainingMethod").and_then(Value::as_str).unwrap_or("?");
+    Some((from, max, format!("Garmin {sport}, {method}")))
+}
+
 /// Cíl v `workout_status` pro kalendář Garminu.
 pub const WATCH_TARGET: &str = "garmin";
 
