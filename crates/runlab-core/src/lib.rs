@@ -21,5 +21,6 @@ pub mod schema;
 pub mod settings;
 pub mod store;
 pub mod totp;
+pub mod watch_api;
 pub mod web;
 pub mod zones;

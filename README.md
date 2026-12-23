@@ -39,6 +39,7 @@ Odpověď je `{"data": …}`, chyba `{"error": "KÓD: popis"}` (`GARMIN_LOGIN_RE
 | `GET /activities/by-date?start&end` (max 366 dní) | runlab | `get_activities_by_date` |
 | `GET /wellness/{hrv\|rhr\|sleep\|readiness\|training-status\|max-metrics}?day` | runlab | denní zdraví |
 | `GET /wellness/body-battery?start&end` (max 31 dní), `GET /race-predictions` | runlab | |
+| `GET /hr-zones` | runlab | aktuální nastavení tepových zón v Garmin Connect (`get_heart_rate_zones`) |
 
 Mazání tréninků most záměrně nenabízí. Endpointy, které volá n8n, se nesmí měnit (hlídají je testy).
 
@@ -113,9 +114,10 @@ Moduly se do binárky kompilují jako cargo features aplikace (`mod-garmin-bridg
 | `GET /api/v1/aktivity/{id}` | JSON detailu aktivity: souhrn, položka plánu, kola, tepové zóny, časové řady zúžené na nejvýš 1200 bodů (tempo vyhlazené přes 30 s) a data modulů (`modules`, např. dlaždice mapy) |
 | `GET /api/v1/kalendar?mesic=YYYY-MM` | JSON kalendáře (oprávnění `plan:read`): měsíc po týdnech, v každém dni položky plánu se stavem (splněno, bez aktivity, vynecháno, volno), aktivity, závody a blokace; souhrn km a splněných tréninků za týden i měsíc |
 | `POST /api/v1/plan`, `POST` / `DELETE /api/v1/plan/{id}` | zápis, úprava (jen poslaná pole; u importovaných položek jen stav, RPE, pocity a vazba na aktivitu) a smazání ruční položky plánu (`plan:write`, JSON) |
+| `GET /api/v1/plan/hodinky?from=&to=` | plán pro workflow n8n „plán do hodinek“ (místo Notion): položky s druhem tréninku, stavem, dnem běhu a dnem podle tabulky (přesun „přesun na neděli“ ve skutečnosti), plus tepové zóny platné dnes; výchozí rozsah dnes + 13 dní, nejvýš 120 dní (`plan:read`) |
 | `POST /api/v1/kalendar/blokace`, `DELETE /api/v1/kalendar/blokace/{id}` | zápis a smazání ruční blokace (`plan:write`, JSON) |
 | `GET /api/v1/zavody`, `POST /api/v1/zavody`, `DELETE /api/v1/zavody/{id}` | závody rozdělené na nadcházející a proběhlé, zápis a smazání ručního závodu (`plan:read` / `plan:write`, JSON) |
-| `GET /api/v1/zony`, `POST /api/v1/zony`, `DELETE /api/v1/zony/{platí_od}` | tepové zóny z laktátového testu s historií (aktivita se počítá podle zón platných v její den, bez testu po 10 % z max. tepu), zápis a smazání (`plan:read` / `plan:write`) |
+| `GET /api/v1/zony`, `POST /api/v1/zony`, `DELETE /api/v1/zony/{platí_od}` | tepové zóny z laktátového testu s historií (aktivita se počítá podle zón platných v její den, bez testu podle nastavení zón v Garmin Connect, bez obojího po 10 % z max. tepu); `garmin` = poslední načtené nastavení z Garminu, zápis a smazání (`plan:read` / `plan:write`) |
 | `POST /api/v1/zony/import` | tělo = PDF protokol laktátového testu (VitMed): vrátí návrh zón, prahů a kroků testu k uložení, nic neukládá; jméno ani datum narození se nečtou (`plan:write`, max. 10 MB) |
 | `GET /api/v1/moduly`, `POST /api/v1/moduly/{id}/zapnout` · `/vypnout` · `/nastaveni`, `POST /api/v1/moduly/duvera` | stav modulů, zapnutí a vypnutí, netajná nastavení a pořadí důvěry zdrojů (`modules:read` / `modules:manage`, JSON; tajné hodnoty API nevrací) |
 | `GET /api/v1/joby`, `POST /api/v1/joby/{modul}/{job}` | joby zapnutých modulů a posledních 50 běhů; spuštění jobu na pozadí, 202 (`jobs:read` / `jobs:run`) |

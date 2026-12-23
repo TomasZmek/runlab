@@ -4,7 +4,7 @@
   import type { Zones, ZoneSet, LactateStep } from '../lib/types';
 
   type Test = ZoneSet & { valid_from: string };
-  type Data = { current: Zones; tests: Test[]; can_write: boolean };
+  type Data = { current: Zones; tests: Test[]; garmin: Test | null; can_write: boolean };
   type Imported = ZoneSet & { valid_from: string | null; warnings: string[] };
 
   let data = $state<Data | null>(null);
@@ -18,6 +18,11 @@
     }
   }
   load();
+
+  /** Nastavení v Garminu se liší od zón platných dnes (z testu): hodinky pak ukazují jiné zóny než runlab. */
+  let garminDiffers = $derived(
+    !!data?.garmin && data.current.kind === 'test' && data.garmin.from.some((v, i) => v !== data!.current.bounds[i][0]),
+  );
 
   const colors = ['#94a3b8', '#38bdf8', '#22c55e', '#f59e0b', '#ef4444'];
   const pace = (kmh: number | null) => (kmh ? clock(3600 / kmh) + ' /km' : '');
@@ -117,7 +122,7 @@
   <div>
     <h1>Tepové zóny</h1>
     <p class="muted">Zóny z laktátového testu. Každá aktivita se počítá podle zón platných v její den: čas v zónách v detailu aktivity,
-      tempo v aerobním pásmu (Z2) ve Výkonnosti a max. tep pro zátěž v Regeneraci. Bez testu po 10 % z maximálního tepu.</p>
+      tempo v aerobním pásmu (Z2) ve Výkonnosti a max. tep pro zátěž v Regeneraci. Bez testu se použije nastavení zón z Garmin Connect (stahuje ho synchronizace), a když ani to není, po 10 % z maximálního tepu.</p>
   </div>
 </header>
 
@@ -133,7 +138,7 @@
       {#each data.current.bounds as [lo, hi], i (i)}
         <li style:--c={colors[i]}>
           <b>Z{i + 1}</b>
-          <span class="num">{lo}–{i < 4 && hi ? hi - (data.current.kind === 'test' ? 1 : 0) : (hi ?? 'max')}</span>
+          <span class="num">{lo}–{i < 4 && hi ? hi - (data.current.kind !== 'percent' ? 1 : 0) : (hi ?? 'max')}</span>
         </li>
       {/each}
     </ul>
@@ -145,6 +150,21 @@
       </p>
     {/if}
   </section>
+
+  {#if data.garmin}
+    <section class="card">
+      <h2>Nastavení v Garminu</h2>
+      <p class="muted small">Načteno {longDate(data.garmin.valid_from)}{data.garmin.note ? ` · ${data.garmin.note}` : ''}.
+        {data.current.kind === 'garmin' ? 'Platí, dokud nezadáš laktátový test.' : ''}</p>
+      <ul class="zl">
+        {#each ranges(data.garmin) as r, i (i)}<li style:--c={colors[i]}><b>Z{i + 1}</b><span class="num">{r}</span></li>{/each}
+      </ul>
+      {#if garminDiffers}
+        <div class="notice" role="status">Hodinky mají jiné zóny než poslední laktátový test. Runlab počítá podle testu; aby
+          sedělo i to, co ukazují hodinky, přepiš je v Garmin Connect v nastavení zón srdečního tepu.</div>
+      {/if}
+    </section>
+  {/if}
 
   {#if data.can_write}
     <section class="card">

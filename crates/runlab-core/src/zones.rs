@@ -1,5 +1,7 @@
 //! Tepové zóny (#110): pevné hranice z laktátového testu s historií (od kterého dne platí),
-//! jinak dopočet z procent maximálního tepu. Uložené v tabulce `profile` pod klíčem `hr_zones`.
+//! jinak nastavení zón v Garmin Connect (#122), jinak dopočet z procent maximálního tepu.
+//! Uložené v tabulce `profile` pod klíčem `hr_zones` (testy) a `hr_zones_garmin` (nastavení Garminu,
+//! zapisuje ho modul mostu; nový řádek jen při změně).
 use crate::{
     auth::may,
     detail::{max_hr, ZONES},
@@ -22,6 +24,8 @@ use std::sync::Arc;
 
 /// Klíč v tabulce `profile`.
 pub const KEY: &str = "hr_zones";
+/// Klíč nastavení zón z hodinek / Garmin Connect (hodnota je [`ZoneSet`] bez kroků testu).
+pub const KEY_GARMIN: &str = "hr_zones_garmin";
 
 /// Zóny z laktátového testu: spodní hranice Z1–Z5 v tepech (rostoucí), volitelně max. tep
 /// (horní hranice Z5), aerobní a anaerobní práh (tep a rychlost), kroky testu a poznámka.
@@ -96,16 +100,25 @@ pub struct Resolved {
     pub bounds: Vec<(f64, Option<f64>)>,
     /// Lidský popis původu, např. „laktátový test od 2026-10-01“ nebo „% z nejvyššího naměřeného tepu 192“.
     pub source: String,
-    /// `test` (laktátový test) nebo `percent` (dopočet z max. tepu).
+    /// `test` (laktátový test), `garmin` (nastavení Garminu) nebo `percent` (dopočet z max. tepu).
     pub kind: &'static str,
     pub lt1: Option<f64>,
     pub lt2: Option<f64>,
 }
 
-/// Uložené sady zón, nejnovější první.
+/// Uložené sady zón z laktátových testů, nejnovější první.
 pub fn list(rt: &Runtime) -> Result<Vec<(String, ZoneSet)>> {
+    list_key(rt, KEY)
+}
+
+/// Nastavení zón z Garminu v čase, nejnovější první.
+pub fn list_garmin(rt: &Runtime) -> Result<Vec<(String, ZoneSet)>> {
+    list_key(rt, KEY_GARMIN)
+}
+
+fn list_key(rt: &Runtime, key: &str) -> Result<Vec<(String, ZoneSet)>> {
     let Some(df) = rt.store.read(&PROFILE)? else { return Ok(vec![]) };
-    let df = df.lazy().filter(col("key").eq(lit(KEY))).collect()?;
+    let df = df.lazy().filter(col("key").eq(lit(key))).collect()?;
     let (vf, v) = (col_str(&df, "valid_from"), col_str(&df, "value_json"));
     let mut out: Vec<(String, ZoneSet)> =
         (0..df.height()).filter_map(|i| Some((vf[i].clone(), serde_json::from_str(&v[i]).ok()?))).collect();
@@ -118,6 +131,8 @@ pub fn list(rt: &Runtime) -> Result<Vec<(String, ZoneSet)>> {
 pub struct Timeline {
     /// Testy, nejnovější první.
     tests: Vec<(String, ZoneSet)>,
+    /// Nastavení zón z Garminu, nejnovější první; platí od dne, kdy ho runlab poprvé viděl.
+    garmin: Vec<(String, ZoneSet)>,
     /// Max. tep bez testu (nebo u testu bez max.): profil, jinak nejvyšší naměřený, jinak 190.
     fallback: (f64, &'static str),
 }
@@ -133,42 +148,77 @@ pub struct Band {
 
 impl Timeline {
     pub fn load(rt: &Runtime) -> Self {
-        Timeline { tests: list(rt).unwrap_or_default(), fallback: max_hr(rt) }
+        Timeline { tests: list(rt).unwrap_or_default(), garmin: list_garmin(rt).unwrap_or_default(), fallback: max_hr(rt) }
     }
 
     fn test_at(&self, date: &str) -> Option<&(String, ZoneSet)> {
         self.tests.iter().find(|(vf, _)| vf.as_str() <= date)
     }
 
-    /// Zóny platné v daný den (`YYYY-MM-DD`): poslední test s `valid_from` ≤ den, jinak % z max. tepu.
-    pub fn zones(&self, date: &str) -> Resolved {
+    /// Pevné hranice platné v daný den: laktátový test, jinak nastavení Garminu (s popisem původu).
+    fn fixed_at(&self, date: &str) -> Option<(&ZoneSet, String, &'static str)> {
         if let Some((vf, z)) = self.test_at(date) {
+            return Some((z, format!("laktátový test od {vf}"), "test"));
+        }
+        let (vf, z) = self.garmin.iter().find(|(vf, _)| vf.as_str() <= date)?;
+        Some((z, format!("nastavení Garminu od {vf}"), "garmin"))
+    }
+
+    /// Zóny platné v daný den (`YYYY-MM-DD`): poslední test s `valid_from` ≤ den, jinak nastavení
+    /// Garminu, jinak % z max. tepu.
+    pub fn zones(&self, date: &str) -> Resolved {
+        if let Some((z, source, kind)) = self.fixed_at(date) {
             let bounds = (0..5).map(|i| (z.from[i], if i < 4 { Some(z.from[i + 1]) } else { z.max })).collect();
-            return Resolved { bounds, source: format!("laktátový test od {vf}"), kind: "test", lt1: z.lt1, lt2: z.lt2 };
+            return Resolved { bounds, source, kind, lt1: z.lt1, lt2: z.lt2 };
         }
         let (m, src) = self.fallback;
         let bounds = ZONES.iter().map(|(lo, hi)| ((lo * m).round(), Some((hi.min(1.0) * m).round()))).collect();
         Resolved { bounds, source: format!("po 10 % z max. tepu {m:.0} ({src})"), kind: "percent", lt1: None, lt2: None }
     }
 
-    /// Max. tep v daný den a jeho původ: z testu, pokud ho test uvádí, jinak záložní.
+    /// Max. tep v daný den a jeho původ: z testu, pokud ho test uvádí, jinak z nastavení Garminu, jinak záložní.
     pub fn max_hr(&self, date: &str) -> (f64, String) {
-        match self.test_at(date) {
-            Some((vf, ZoneSet { max: Some(m), .. })) => (*m, format!("laktátový test od {vf}")),
-            _ => (self.fallback.0, self.fallback.1.to_string()),
+        match self.fixed_at(date) {
+            Some((ZoneSet { max: Some(m), .. }, source, _)) => (*m, source),
+            _ => match self.garmin.iter().find(|(vf, _)| vf.as_str() <= date) {
+                Some((vf, ZoneSet { max: Some(m), .. })) => (*m, format!("nastavení Garminu od {vf}")),
+                _ => (self.fallback.0, self.fallback.1.to_string()),
+            },
         }
     }
 
-    /// Aerobní pásmo v daný den: Z2 z testu (pod aerobním prahem), bez testu 70–80 % max. tepu.
+    /// Aerobní pásmo v daný den: Z2 z testu (pod aerobním prahem), jinak Z2 z nastavení Garminu,
+    /// jinak 70–80 % max. tepu.
     pub fn aerobic(&self, date: &str) -> Band {
-        match self.test_at(date) {
-            Some((vf, z)) => Band { lo: z.from[1], hi: z.from[2], source: format!("Z2 z laktátového testu od {vf}") },
+        match self.fixed_at(date) {
+            Some((z, source, _)) => Band { lo: z.from[1], hi: z.from[2], source: format!("Z2 z {}", genitive(&source)) },
             None => {
                 let (m, src) = self.fallback;
                 Band { lo: (0.7 * m).round(), hi: (0.8 * m).round(), source: format!("70–80 % z max. tepu {m:.0} ({src})") }
             }
         }
     }
+}
+
+/// „laktátový test od …“ → „laktátového testu od …“ (do popisu „Z2 z …“).
+fn genitive(source: &str) -> String {
+    source.replacen("laktátový test", "laktátového testu", 1)
+}
+
+/// Uloží nastavení zón z Garminu platné od daného dne, jen když se liší od posledního uloženého.
+/// Vrací, zda vznikl nový záznam. Volá modul mostu (zdroj `source`).
+pub fn save_garmin(rt: &Runtime, source: &str, valid_from: &str, z: &ZoneSet) -> Result<bool> {
+    date_ok(valid_from)?;
+    z.check()?;
+    if list_garmin(rt)?.first().is_some_and(|(_, last)| last.from == z.from && last.max == z.max) {
+        return Ok(false);
+    }
+    let df = df!(
+        "athlete_id" => [DEFAULT_ATHLETE], "source" => [source], "key" => [KEY_GARMIN],
+        "valid_from" => [valid_from], "value_json" => [serde_json::to_string(z)?]
+    )?;
+    rt.store.upsert(&PROFILE, df)?;
+    Ok(true)
 }
 
 /// Zóny platné v daný den; pro víc dní najednou použij [`Timeline`].
@@ -234,9 +284,11 @@ struct Item {
 
 #[derive(Serialize)]
 struct Overview {
-    /// Zóny platné dnes (z testu, nebo dopočtené).
+    /// Zóny platné dnes (z testu, z Garminu, nebo dopočtené).
     current: Resolved,
     tests: Vec<Item>,
+    /// Poslední nastavení zón načtené z Garminu (pro porovnání s testem).
+    garmin: Option<Item>,
     can_write: bool,
 }
 
@@ -257,6 +309,7 @@ async fn overview(State(rt): State<Arc<Runtime>>) -> Response {
         Ok(l) => Json(Overview {
             current: for_date(&rt, &today),
             tests: l.into_iter().map(|(valid_from, zones)| Item { valid_from, zones }).collect(),
+            garmin: list_garmin(&rt).ok().and_then(|g| g.into_iter().next()).map(|(valid_from, zones)| Item { valid_from, zones }),
             can_write: may("plan:write"),
         })
         .into_response(),
@@ -364,6 +417,33 @@ mod tests {
         assert!(remove(&rt, "2026-09-01").unwrap());
         assert!(!remove(&rt, "2026-09-01").unwrap());
         assert_eq!(for_date(&rt, "2026-10-01").bounds[0].0, 110.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nastaveni_garminu() {
+        let dir = std::env::temp_dir().join(format!("runlab-zones-g-{}", std::process::id()));
+        let rt = Runtime::new(Store::open(&dir).unwrap(), vec![]).unwrap();
+        let g = ZoneSet { max: Some(186.0), ..set([108.0, 128.0, 142.0, 153.0, 163.0]) };
+        assert!(save_garmin(&rt, "garmin-bridge", "2026-06-01", &g).unwrap());
+        assert!(!save_garmin(&rt, "garmin-bridge", "2026-06-02", &g).unwrap(), "beze změny nový řádek nevzniká");
+        let g2 = ZoneSet { max: Some(186.0), ..set([110.0, 130.0, 144.0, 154.0, 164.0]) };
+        assert!(save_garmin(&rt, "garmin-bridge", "2026-08-01", &g2).unwrap());
+        assert!(save_garmin(&rt, "garmin-bridge", "2026-08-02", &set([110.0, 100.0, 144.0, 154.0, 164.0])).is_err());
+        save(&rt, "2026-10-01", &ZoneSet { max: None, ..set([115.0, 145.0, 158.0, 170.0, 180.0]) }).unwrap();
+
+        let tl = Timeline::load(&rt);
+        assert_eq!(tl.zones("2026-05-01").kind, "percent", "před prvním nastavením");
+        let r = tl.zones("2026-07-01");
+        assert_eq!((r.kind, r.source.as_str(), r.bounds[0]), ("garmin", "nastavení Garminu od 2026-06-01", (108.0, Some(128.0))));
+        assert_eq!(tl.zones("2026-09-01").bounds[0].0, 110.0, "novější nastavení");
+        assert_eq!(tl.zones("2026-10-01").kind, "test", "test má přednost");
+        assert_eq!(tl.max_hr("2026-07-01").0, 186.0);
+        assert_eq!(tl.max_hr("2026-10-02"), (186.0, "nastavení Garminu od 2026-08-01".to_string()), "test bez max. → max z Garminu");
+        let a = tl.aerobic("2026-09-01");
+        assert_eq!((a.lo, a.hi, a.source.as_str()), (130.0, 144.0, "Z2 z nastavení Garminu od 2026-08-01"));
+        assert_eq!(tl.aerobic("2026-10-01").source, "Z2 z laktátového testu od 2026-10-01");
+        assert_eq!(list(&rt).unwrap().len(), 1, "nastavení Garminu není test");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

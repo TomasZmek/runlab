@@ -157,7 +157,8 @@ pub fn plan_df(days: &[parse::PlanDay], old: &Existing) -> Result<DataFrame> {
     let (mut ids, mut ext, mut date, mut text, mut status, mut rpe, mut feel, mut act) =
         (vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     for d in days {
-        let e = d.date.to_string();
+        // id i external_id podle dne v tabulce, aby přesun nezměnil identitu záznamu (#22)
+        let e = d.original.to_string();
         let id = record_id(SOURCE, &e);
         let prev = old.get(&id);
         let sheet_feel = [d.comment.clone(), if d.actual.is_empty() { String::new() } else { format!("Skutečnost: {}", d.actual) }]
@@ -165,14 +166,14 @@ pub fn plan_df(days: &[parse::PlanDay], old: &Existing) -> Result<DataFrame> {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        let st = if !d.actual.is_empty() {
+        let st = if !d.actual.is_empty() && !parse::is_move(&d.actual) {
             "done".to_string()
         } else {
             prev.map(|p| p.0.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "planned".into())
         };
         ids.push(id);
-        ext.push(e.clone());
-        date.push(e);
+        ext.push(e);
+        date.push(d.date.to_string());
         text.push(d.text.clone());
         status.push(st);
         rpe.push(d.rpe.or(prev.and_then(|p| p.1)));
@@ -423,6 +424,23 @@ mod tests {
         assert_eq!(range_sheet_name("'Tréninkový plán 2026'!A1:Z1000"), "Tréninkový plán 2026");
         assert_eq!(range_sheet_name("Platby!A:Z"), "Platby");
         assert_eq!(range_sheet_name("'Jana''s'!A1"), "Jana's");
+    }
+
+    #[test]
+    fn presun_v_importu() {
+        let (rt, dir) = rt("presun");
+        let v = json!({"valueRanges": [{"range": "'Tréninkový plán 2027'!A1:I20", "values": [
+            ["Datum", "Týden", "Den", "Trénink - plán", "Trénink - skutečnost"],
+            ["28/12 - 3/1", "1", "Pondělí", "Volný běh 10km"],
+            ["", "", "Úterý", "Intervaly 6x1km", "přesun na čtvrtek"]
+        ]}]});
+        import(&rt, body(v), d(2026, 12, 22)).unwrap();
+        let plan = rt.store.read(&PLAN_ENTRIES).unwrap().unwrap();
+        let p = plan.lazy().filter(col("id").eq(lit("sheet:2026-12-29"))).collect().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(col_str(&p, "external_id"), vec!["2026-12-29"], "identita podle dne v tabulce");
+        assert_eq!(col_str(&p, "date"), vec!["2026-12-31"], "běží se v cílový den");
+        assert_eq!(col_str(&p, "status"), vec!["planned"], "přesun není hotovo");
     }
 
     #[test]

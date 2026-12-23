@@ -140,6 +140,8 @@ class BridgeTest(unittest.TestCase):
         self.req('GET', '/wellness/body-battery?start=2026-12-20&end=2026-12-21')
         self.assertEqual(self.last()[:2], ('get_body_battery', ('2026-12-20', '2026-12-21')))
         self.assertEqual(self.req('GET', '/race-predictions')[1]['data']['method'], 'get_race_predictions')
+        self.assertEqual(self.req('GET', '/hr-zones')[1]['data']['method'], 'get_heart_rate_zones')
+        self.assertEqual(self.req('GET', '/hr-zones?x=1')[0], 400)
 
 
 if __name__ == '__main__':
