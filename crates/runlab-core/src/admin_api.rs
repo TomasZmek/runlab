@@ -1,4 +1,4 @@
-//! JSON API správy pro webovou aplikaci (#80): moduly a joby.
+//! JSON API správy pro webovou aplikaci (#80): moduly, joby a seznam oprávnění pro tokeny (#116).
 //!
 //! Oprávnění jsou stejná jako u starých stránek `/moduly` a `/joby`
 //! (`modules:read` / `modules:manage`, `jobs:read` / `jobs:run`).
@@ -27,6 +27,7 @@ pub fn router(rt: Arc<Runtime>) -> Router {
         .route("/api/v1/moduly/{id}/zapnout", post(enable))
         .route("/api/v1/moduly/{id}/vypnout", post(disable))
         .route("/api/v1/moduly/{id}/nastaveni", post(save_config))
+        .route("/api/v1/tokeny/opravneni", get(permissions))
         .route("/api/v1/joby", get(jobs_list))
         .route("/api/v1/joby/{module}/{job}", post(run_job))
         .with_state(rt)
@@ -257,4 +258,78 @@ async fn run_job(State(rt): State<Arc<Runtime>>, UrlPath((module, job)): UrlPath
         jobs::run_job(&rt, &module, &job).await;
     });
     StatusCode::ACCEPTED.into_response()
+}
+
+// ---------- oprávnění pro API tokeny (#116) ----------
+
+/// Oprávnění jádra s popisem (skupina, oprávnění, popis).
+const CORE_PERMISSIONS: &[(&str, &str, &str)] = &[
+    ("Data", "activities:read", "číst aktivity a přehled"),
+    ("Data", "activities:write", "zapisovat a mazat ruční aktivity"),
+    ("Data", "health:read", "číst denní zdraví (spánek, HRV, klidový tep)"),
+    ("Data", "plan:read", "číst plán, kalendář, závody a zóny"),
+    ("Data", "plan:write", "měnit plán, závody a zóny"),
+    ("Data", "comments:write", "psát komentáře"),
+    ("Data", "data:write", "zapisovat data"),
+    ("Data", "data:delete", "mazat data"),
+    ("Správa", "jobs:read", "číst joby a jejich běhy"),
+    ("Správa", "jobs:run", "spouštět joby (synchronizace)"),
+    ("Správa", "modules:read", "číst moduly"),
+    ("Správa", "modules:manage", "zapínat a nastavovat moduly"),
+    ("Správa", "users:manage", "spravovat uživatele a audit"),
+    ("Správa", "tokens:manage", "spravovat API tokeny"),
+];
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Permission {
+    pub group: String,
+    pub perm: String,
+    pub label: String,
+    /// Smí ho přihlášený uživatel dát tokenu (token nesmí víc než jeho role)?
+    pub allowed: bool,
+}
+
+/// Všechna oprávnění, která runlab zná: jádro, moduly (z manifestů) a zápis do tabulek (`ingest:<tabulka>`).
+pub fn permission_list(rt: &Runtime) -> Vec<Permission> {
+    let p = |group: &str, perm: &str, label: String| Permission { group: group.into(), perm: perm.into(), allowed: may(perm), label };
+    let mut out: Vec<Permission> = CORE_PERMISSIONS.iter().map(|(g, perm, l)| p(g, perm, l.to_string())).collect();
+    for m in rt.modules() {
+        let man = m.manifest();
+        for perm in man.permissions {
+            let what = match perm.rsplit(':').next() {
+                Some("read") => "číst",
+                Some("write") => "zapisovat",
+                Some("sync") => "synchronizovat",
+                _ => "použít",
+            };
+            out.push(p(&format!("Modul {}", man.name), perm, format!("{what} ({})", man.name)));
+        }
+    }
+    for t in crate::schema::TABLES.iter().filter(|t| t.name != "job_runs") {
+        out.push(p("Zápis do tabulek (ingest)", &format!("ingest:{}", t.name), format!("POST /api/ingest/{}", t.name)));
+    }
+    out
+}
+
+async fn permissions(State(rt): State<Arc<Runtime>>) -> Response {
+    Json(json!({ "permissions": permission_list(&rt) })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn seznam_opravneni() {
+        let dir = std::env::temp_dir().join(format!("runlab-perms-{}", std::process::id()));
+        let rt = Runtime::new(Store::open(&dir).unwrap(), vec![]).unwrap();
+        let l = permission_list(&rt);
+        let _ = std::fs::remove_dir_all(&dir);
+        let has = |p: &str| l.iter().any(|x| x.perm == p);
+        assert!(has("plan:write") && has("jobs:run") && has("ingest:plan_entries"));
+        assert!(!has("ingest:job_runs"), "job_runs přes ingest nejde");
+        assert!(l.iter().all(|x| x.allowed), "bez přihlášení (testy) se nic neomezuje");
+        assert_eq!(l.iter().filter(|x| x.perm == "plan:read").count(), 1);
+    }
 }
