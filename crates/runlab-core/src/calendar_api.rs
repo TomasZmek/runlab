@@ -5,7 +5,7 @@ use crate::{
     audit::audit,
     auth::may,
     calendar::{
-        act_kind, add_months, block_row, load_acts, load_blocks, load_plans, load_races, month_start, pair, plan_kind, BLOCK_KINDS,
+        act_kind, add_months, block_row, load_acts, load_blocks, load_plans, load_races, month_start, pair, plan_kind, Plan, BLOCK_KINDS,
     },
     manual::{delete_manual, find, plan_row, plan_update_row, race_row, F, PLAN_STATUS},
     runtime::Runtime,
@@ -70,16 +70,20 @@ pub struct PlanItem {
     pub feeling: Option<String>,
     /// Jen u tréninků v příštích dvou týdnech, když runlab zná kalendář Garminu: je ten den něco v hodinkách?
     pub in_watch: Option<bool>,
+    /// Trénink z kalendáře Garminu přiřazený k této položce (#127); v `Day::watch` pak už není.
+    pub watch: Option<WatchItem>,
+    /// Spárovaná aktivita (#127); v `Day::acts` pak už není.
+    pub act: Option<ActItem>,
 }
 
 /// Trénink naplánovaný v kalendáři Garminu (do hodinek se dostane při synchronizaci).
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub struct WatchItem {
     pub name: String,
     pub sport: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub struct ActItem {
     pub id: String,
     pub name: String,
@@ -105,7 +109,9 @@ pub struct Day {
     pub block: Option<BlockRef>,
     pub races: Vec<String>,
     pub plans: Vec<PlanItem>,
+    /// Aktivity bez položky plánu (spárované jsou v `PlanItem::act`).
     pub acts: Vec<ActItem>,
+    /// Tréninky v hodinkách bez položky plánu (přiřazené jsou v `PlanItem::watch`).
     pub watch: Vec<WatchItem>,
 }
 
@@ -173,6 +179,36 @@ fn load_watch(rt: &Runtime, from: &str, to: &str) -> Result<Option<Vec<Watch>>> 
     Ok(Some(out))
 }
 
+/// Přiřazení tréninků z hodinek k položkám plánu téhož dne (index do `watch` pro každou položku):
+/// nejdřív podle druhu (běh k běhu), pak tréninky bez známého sportu; volno ani jiný sport nic nedostane.
+fn assign_watch(plans: &[&Plan], watch: &[Option<WatchItem>]) -> Vec<Option<usize>> {
+    let mut used = vec![false; watch.len()];
+    let kinds: Vec<&str> = plans.iter().map(|p| plan_kind(&p.text)).collect();
+    let mut out = vec![None; plans.len()];
+    let sport = |w: &Option<WatchItem>| w.as_ref().and_then(|w| w.sport.as_deref()).map(act_kind);
+    // 1) shodný druh
+    for (pi, k) in kinds.iter().enumerate() {
+        if *k == "rest" {
+            continue;
+        }
+        if let Some(wi) = (0..watch.len()).find(|&wi| !used[wi] && sport(&watch[wi]) == Some(*k)) {
+            used[wi] = true;
+            out[pi] = Some(wi);
+        }
+    }
+    // 2) trénink v hodinkách bez známého sportu dostane první položku bez přiřazení
+    for (pi, k) in kinds.iter().enumerate() {
+        if *k == "rest" || out[pi].is_some() {
+            continue;
+        }
+        if let Some(wi) = (0..watch.len()).find(|&wi| !used[wi] && matches!(sport(&watch[wi]), None | Some("other"))) {
+            used[wi] = true;
+            out[pi] = Some(wi);
+        }
+    }
+    out
+}
+
 /// Měsíc po týdnech (pondělí–neděle), včetně přesahu do sousedních měsíců.
 pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> {
     let first = start - Duration::days(start.weekday().num_days_from_monday() as i64);
@@ -222,9 +258,20 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                 races: races.iter().filter(|(rd, _)| *rd == ds).map(|(_, n)| n.clone()).collect(),
                 plans: vec![],
                 acts: vec![],
-                watch: watch.iter().filter(|w| w.0 == ds).map(|w| WatchItem { name: w.1.clone(), sport: w.2.clone() }).collect(),
+                watch: vec![],
             };
-            for p in plans.iter().filter(|p| p.date == ds) {
+            let mut day_watch: Vec<Option<WatchItem>> =
+                watch.iter().filter(|w| w.0 == ds).map(|w| Some(WatchItem { name: w.1.clone(), sport: w.2.clone() })).collect();
+            let day_plans: Vec<&Plan> = plans.iter().filter(|p| p.date == ds).collect();
+            let assigned = assign_watch(&day_plans, &day_watch);
+            let day_acts: HashMap<&String, ActItem> = acts
+                .iter()
+                .filter(|a| a.date == ds)
+                .map(|a| {
+                    (&a.id, ActItem { id: a.id.clone(), name: a.name.clone(), group: group(&a.typ), typ: a.typ.clone(), km: a.km, paired: paired.contains_key(&a.id) })
+                })
+                .collect();
+            for (pi, p) in day_plans.iter().enumerate() {
                 let kind = plan_kind(&p.text);
                 let pa = pairs.get(&p.id);
                 let state = match (p.status.as_str(), pa) {
@@ -243,6 +290,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                     m_done += in_month as usize;
                 }
                 let (rpe, feeling, manual) = extra.get(&p.id).cloned().unwrap_or((None, None, false));
+                let pw = assigned[pi].and_then(|wi| day_watch[wi].take());
                 day.plans.push(PlanItem {
                     id: p.id.clone(),
                     text: p.text.clone(),
@@ -255,9 +303,12 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                     rpe,
                     feeling,
                     in_watch: (watch_synced && state == "planned" && d <= today + Duration::days(WATCH_HORIZON))
-                        .then_some(!day.watch.is_empty()),
+                        .then_some(pw.is_some() || day_watch.iter().any(Option::is_some)),
+                    watch: pw,
+                    act: pa.and_then(|(a, _)| day_acts.get(a).cloned()),
                 });
             }
+            day.watch = day_watch.into_iter().flatten().collect();
             for a in acts.iter().filter(|a| a.date == ds) {
                 if act_kind(&a.typ) == "running" {
                     let k = a.km.unwrap_or(0.0);
@@ -266,14 +317,9 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                         m_km += k;
                     }
                 }
-                day.acts.push(ActItem {
-                    id: a.id.clone(),
-                    name: a.name.clone(),
-                    group: group(&a.typ),
-                    typ: a.typ.clone(),
-                    km: a.km,
-                    paired: paired.contains_key(&a.id),
-                });
+                if !day.plans.iter().any(|p| p.act.as_ref().is_some_and(|x| x.id == a.id)) {
+                    day.acts.push(day_acts[&a.id].clone());
+                }
             }
             w.days.push(day);
             d += Duration::days(1);
@@ -563,11 +609,37 @@ mod tests {
         let m = build(&rt, d("2026-03-01"), d("2026-03-01")).unwrap();
         assert!(m.watch_synced);
         let w = &m.weeks[1];
-        assert_eq!(w.days[3].watch[0].name, "Tempo");
+        assert!(w.days[3].watch.is_empty(), "trénink v hodinkách je u plánu, ne samostatně");
+        assert_eq!(w.days[3].plans[0].watch.as_ref().map(|x| x.name.as_str()), Some("Tempo"));
         assert_eq!(w.days[0].plans[0].in_watch, Some(false));
         assert_eq!(w.days[3].plans[0].in_watch, Some(true));
         assert_eq!(w.days[2].plans[0].in_watch, None, "volno se nehlídá");
         assert_eq!(m.weeks[3].days[4].plans[0].in_watch, None, "za víc než dva týdny se nehlídá");
+
+        // aktivita ke stejnému dni se spáruje a je jen u plánu; aktivita bez plánu zůstane samostatně
+        let acts = df!("id" => ["a:1", "a:2"], "athlete_id" => [crate::schema::DEFAULT_ATHLETE; 2], "source" => ["a", "a"],
+            "date" => ["2026-03-02", "2026-03-03"], "start" => ["2026-03-02T07:00:00", "2026-03-03T07:00:00"],
+            "name" => ["Ranní běh", "Kolo"], "type" => ["running", "cycling"], "distance_m" => [10_200.0, 30_000.0]).unwrap();
+        rt.store.upsert(&crate::schema::ACTIVITIES, acts).unwrap();
+        let m = build(&rt, d("2026-03-01"), d("2026-03-06")).unwrap();
+        let w = &m.weeks[1];
+        let p = &w.days[0].plans[0];
+        assert_eq!((p.state, p.act.as_ref().map(|a| a.km)), ("done", Some(Some(10.2))));
+        assert!(w.days[0].acts.is_empty(), "spárovaná aktivita není dvakrát");
+        assert_eq!(w.days[1].acts.len(), 1);
+        assert_eq!(w.km, 10.2, "km týdne se počítají dál");
+    }
+
+    #[test]
+    fn hodinky_k_planu() {
+        let plan = |t: &str| Plan { text: t.into(), ..Default::default() };
+        let wi = |n: &str, s: Option<&str>| Some(WatchItem { name: n.into(), sport: s.map(Into::into) });
+        let (beh, sila, volno) = (plan("8 km klus"), plan("posilování"), plan("Volno"));
+        let w = [wi("Síla", Some("strength_training")), wi("Běh", Some("running"))];
+        assert_eq!(assign_watch(&[&beh, &sila], &w), [Some(1), Some(0)], "podle druhu");
+        assert_eq!(assign_watch(&[&beh], &[wi("Trénink", None)]), [Some(0)], "sport neznámý");
+        assert_eq!(assign_watch(&[&beh, &sila], &[wi("Kolo", Some("cycling"))]), [None, None], "jiný sport = samostatně");
+        assert_eq!(assign_watch(&[&volno], &[wi("Běh", Some("running"))]), [None]);
     }
 
     #[test]
