@@ -127,7 +127,15 @@ export type CalPlan = {
   /** Trénink převedený z textu plánu (#29): kroky, nebo důvod, proč jde ke kontrole. */
   workout: CalWorkout | null;
 };
-export type CalWorkout = { name: string; status: 'ok' | 'review'; reason: string | null; lines: string[]; km: number | null };
+export type CalWorkout = {
+  name: string;
+  status: 'ok' | 'review';
+  reason: string | null;
+  lines: string[];
+  km: number | null;
+  /** Odeslání do hodinek: pending = nasucho (co by runlab udělal), sent, failed. */
+  push: { state: 'pending' | 'sent' | 'failed'; note: string | null; at: string | null } | null;
+};
 export type CalWatch = { name: string; sport: string | null };
 export type CalAct = { id: string; name: string; type: string; group: string; km: number | null; paired: boolean };
 export type CalDay = {

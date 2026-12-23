@@ -72,7 +72,7 @@ ani routy, jeho data zůstanou. Podrobně docs/BLUEPRINT.md kap. 4.
 
 | Modul | Co dělá |
 |---|---|
-| `garmin-bridge` | joby „aktivity“ (včetně VO2max), „zdravi“, „detaily“ (kola a časové řady pro grafy a mapu; hned po importu nových aktivit a pak postupně celá historie, 20 aktivit za běh, nejnovější první), „predikce“ (závodní časy do profilu, při změně) a „kalendar“ (tréninky naplánované v kalendáři Garminu na týden zpět a šest týdnů dopředu, v Kalendáři u dne s ikonou hodinek; trénink z plánu na příští dva týdny, který v hodinkách chybí, se zvýrazní) přes Garmin most; ve výchozím stavu zapnutý |
+| `garmin-bridge` | joby „aktivity“ (včetně VO2max), „zdravi“, „detaily“ (kola a časové řady pro grafy a mapu; hned po importu nových aktivit a pak postupně celá historie, 20 aktivit za běh, nejnovější první), „predikce“ (závodní časy do profilu, při změně) „hodinky“ (převedené tréninky z plánu od zítřka na 13 dní do kalendáře Garminu a do hodinek, s cíli tempa a tepu podle zón; značka `#r` v popisu hlídá duplicity, tréninky od n8n převezme, nic nemaže; výchozí režim `nasucho` nic nezapíše, viz `GARMIN_PUSH`) a „kalendar“ (tréninky naplánované v kalendáři Garminu na týden zpět a šest týdnů dopředu, v Kalendáři u dne s ikonou hodinek; trénink z plánu na příští dva týdny, který v hodinkách chybí, se zvýrazní) přes Garmin most; ve výchozím stavu zapnutý |
 | `sheet` | import tabulky trenérky (#19): plán po dnech, tempa a PB z dotazníku, závody a blokace z Poznámek, měsíční platby. Data posílá n8n na `POST /m/sheet/import` (token `sheet:write`), přijímá i surovou odpověď Google Sheets API `values:batchGet`. Co z tabulky zmizí, zmizí i z runlabu; úpravy plánu v runlabu (vazba na aktivitu, stav, RPE) zůstávají. Sloupce A:B dotazníku (osobní a zdravotní údaje) se nečtou. Ukázka: `dev/sheet_sample.json` |
 | `progress` | vývoj výkonnosti (#24): stránka Výkonnost a karta na přehledu. Predikce časů z Garminu (5 km až maraton, s historií a změnou za 3 měsíce) vedle osobních rekordů a temp z dotazníku trenérky, VO2max z běhů, tempo běhů v aerobním pásmu tepu (Z2 z laktátového testu platného v den běhu, bez testu 70–80 % maxima) po měsících, měsíční objem, počet běhů od 15 km a nejdelší běh. Jen čte, oprávnění `progress:read`. |
 | `costs` | náklady na trénink (#26): stránka Náklady se součty za rok a po měsících podle kategorií (graf a tabulka, srovnání s loňskem, nezaplacené platby podle tabulky) a karta na přehledu. Čte `expenses` (platby z modulu `sheet`); vybavení, startovné, cestovné a další výdaje jde zapsat ručně (zdroj `costs`, smazat jde jen ty). Oprávnění `costs:read`, `costs:write`. |
@@ -190,6 +190,8 @@ Celá aplikace je za přihlášením (docs/BLUEPRINT.md kap. 6), veřejné jsou 
 | `BIND` | `0.0.0.0:8080` | kde web poslouchá |
 | `RUNLAB_WEB` | `web/dist` (v kontejneru `/usr/share/runlab/web`) | sestavená webová aplikace servírovaná pod `/app` |
 | `SYNC_FROM` | před rokem | odkud stáhnout historii při prvním běhu (lze změnit i na stránce Moduly) |
+| `GARMIN_PUSH` | `nasucho` | tréninky z plánu do hodinek: `vypnuto`, `nasucho` (jen spočítá, co by poslal), `zapisovat` |
+| `GARMIN_DEVICE_ID` | (prázdné) | hodinky pro odeslání; prázdné = jediné nebo hlavní zařízení |
 | `GARMINTOKENS` | `/data/tokens` | složka s Garmin tokenem (most) |
 
 ## Přihlášení a bezpečnost

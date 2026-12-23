@@ -3,6 +3,7 @@
 //! Most (services/garmin-bridge) drží jediné přihlášení ke Garminu; modul ho jen volá,
 //! data převádí do kanonických tabulek a ukládá pod zdrojem `garmin-bridge`.
 mod client;
+pub mod push;
 
 pub use client::{activities_df, laps_df, scheduled, scheduled_df, stream_df, Garmin, SOURCE, WATCH_TARGET};
 
@@ -30,7 +31,7 @@ static MANIFEST: Manifest = Manifest {
     name: "Garmin (Python most)",
     description: "Aktivity, denní zdraví a tréninky v kalendáři z Garmin Connect přes službu garmin-connect (knihovna garminconnect).",
     version: 1,
-    capabilities: &[Capability::ActivitySource, Capability::HealthSource],
+    capabilities: &[Capability::ActivitySource, Capability::HealthSource, Capability::WorkoutTarget],
     config: &[
         ConfigField {
             key: "url",
@@ -45,6 +46,22 @@ static MANIFEST: Manifest = Manifest {
             key: "sync_from",
             label: "Historie od (RRRR-MM-DD, jen první synchronizace)",
             env: "SYNC_FROM",
+            secret: false,
+            required: false,
+            default: None,
+        },
+        ConfigField {
+            key: "push",
+            label: "Tréninky do hodinek (vypnuto / nasucho / zapisovat)",
+            env: "GARMIN_PUSH",
+            secret: false,
+            required: false,
+            default: Some("nasucho"),
+        },
+        ConfigField {
+            key: "device_id",
+            label: "Hodinky pro odeslání (deviceId; prázdné = jediné nebo hlavní zařízení)",
+            env: "GARMIN_DEVICE_ID",
             secret: false,
             required: false,
             default: None,
@@ -142,6 +159,169 @@ async fn sync_predictions(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
     )?;
     rt.store.upsert(&PROFILE, df)?;
     Ok(JobOutcome { records: n as i64, message: format!("změněné predikce: {n} (k {day})") })
+}
+
+/// Kolik dní dopředu se tréninky posílají (od zítřka; dnešní se už nemění).
+const PUSH_AHEAD: i64 = 13;
+
+/// Tréninky z plánu do kalendáře Garminu a hodinek (#106). Režim `nasucho` jen spočítá akce
+/// a zapíše je do `workout_status` jako `pending`; `zapisovat` je provede.
+async fn sync_push(rt: Arc<Runtime>, sc: Garmin, mode: String, device: Option<i64>) -> Result<JobOutcome> {
+    use polars::prelude::*;
+    use runlab_core::{schema::WORKOUTS, watch_api, workout::Workout, zones::Timeline};
+    let write = match mode.as_str() {
+        "vypnuto" | "off" => return Ok(JobOutcome { records: 0, message: "odesílání do hodinek je vypnuté".into() }),
+        "zapisovat" | "zapis" | "on" => true,
+        "nasucho" | "dry" | "" => false,
+        x => anyhow::bail!("neznámý režim odesílání {x:?} (vypnuto / nasucho / zapisovat)"),
+    };
+    let today = Local::now().date_naive();
+    let (from, to) = ((today + Duration::days(1)).to_string(), (today + Duration::days(PUSH_AHEAD)).to_string());
+    let plans: HashMap<String, watch_api::Item> = watch_api::items(&rt, &from, &to)?
+        .into_iter()
+        .filter(|i| i.kind == "Běh" && (i.status == "planned" || i.status == "modified"))
+        .map(|i| (i.id.clone(), i))
+        .collect();
+    let Some(wdf) = rt.store.read(&WORKOUTS)? else {
+        return Ok(JobOutcome { records: 0, message: "žádné převedené tréninky".into() });
+    };
+    let tl = Timeline::load(&rt);
+    let (pid, name, steps, status, reason, phash) =
+        (col_str(&wdf, "plan_entry_id"), col_str(&wdf, "name"), col_str(&wdf, "steps_json"), col_str(&wdf, "status"), col_str(&wdf, "reason"), col_str(&wdf, "plan_hash"));
+    let (mut ready, mut review) = (vec![], vec![]);
+    for i in 0..wdf.height() {
+        let Some(p) = plans.get(&pid[i]) else { continue };
+        if status[i] != "ok" {
+            review.push((p.date.clone(), reason[i].clone()));
+            continue;
+        }
+        let (zones, _) = watch_api::zones(&tl, &p.date);
+        let built = serde_json::from_str::<Vec<runlab_core::workout::Step>>(&steps[i])
+            .map_err(anyhow::Error::from)
+            .and_then(|s| push::garmin_workout(&Workout { name: name[i].clone(), steps: s }, &zones));
+        match built {
+            Ok(w) => {
+                let zsig: Vec<String> = zones.iter().map(|z| format!("{}-{}", z.low, z.high)).collect();
+                ready.push(push::Ready {
+                    plan_id: p.id.clone(),
+                    date: p.date.clone(),
+                    text: p.text.clone(),
+                    name: name[i].clone(),
+                    hash: push::hash(&format!("{}|{}", phash[i], zsig.join(","))),
+                    workout: w,
+                });
+            }
+            Err(e) => review.push((p.date.clone(), e.to_string())),
+        }
+    }
+    ready.sort_by(|a, b| a.date.cmp(&b.date));
+    let cal_to = (today + Duration::days(PUSH_AHEAD + 14)).to_string();
+    let cal = push::cal_entries(&sc.get(&format!("/calendar?start={today}&end={cal_to}")).await?);
+    let actions = push::decide(&ready, &cal);
+    let device = match (write, device) {
+        (true, None) => sc.get("/devices").await.ok().as_ref().and_then(push::pick_device),
+        (_, d) => d,
+    };
+    let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    let (mut rows, mut n_create, mut n_update, mut n_same, mut n_fail) = (vec![], 0, 0, 0, 0);
+    for (p, a) in ready.iter().zip(&actions) {
+        let wid = runlab_core::schema::record_id("plan-parser", &p.plan_id);
+        let (state, ext, err): (&str, Option<String>, Option<String>) = match a {
+            push::Action::Skip(r) if r == "beze změny" => {
+                n_same += 1;
+                continue;
+            }
+            push::Action::Skip(r) => {
+                n_fail += 1;
+                ("failed", None, Some(r.clone()))
+            }
+            _ if !write => {
+                if matches!(a, push::Action::Create { .. }) { n_create += 1 } else { n_update += 1 }
+                let what = match a {
+                    push::Action::Create { .. } => "vytvořit".to_string(),
+                    push::Action::Update { move_to: Some(d), .. } => format!("přepsat a přesunout na {d}"),
+                    _ => "přepsat".to_string(),
+                };
+                ("pending", None, Some(format!("nasucho: {what}")))
+            }
+            push::Action::Create { date } => match push_create(&sc, p, date, device).await {
+                Ok(id) => {
+                    n_create += 1;
+                    ("sent", Some(id.to_string()), None)
+                }
+                Err(e) => {
+                    n_fail += 1;
+                    ("failed", None, Some(e.to_string()))
+                }
+            },
+            push::Action::Update { workout_id, schedule_id, move_to } => match push_update(&sc, p, *workout_id, *schedule_id, move_to.as_deref(), device).await {
+                Ok(()) => {
+                    n_update += 1;
+                    ("sent", Some(workout_id.to_string()), None)
+                }
+                Err(e) => {
+                    n_fail += 1;
+                    ("failed", None, Some(e.to_string()))
+                }
+            },
+        };
+        rows.push((wid, ext, p.date.clone(), state, err, p.name.clone()));
+    }
+    if !rows.is_empty() {
+        let n = rows.len();
+        let df = df!(
+            "athlete_id" => vec![DEFAULT_ATHLETE; n],
+            "workout_id" => rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>(),
+            "target" => vec![WATCH_TARGET; n],
+            "external_id" => rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
+            "date" => rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>(),
+            "state" => rows.iter().map(|r| r.3.to_string()).collect::<Vec<_>>(),
+            "sent_at" => vec![now.clone(); n],
+            "error" => rows.iter().map(|r| r.4.clone()).collect::<Vec<_>>(),
+            "name" => rows.iter().map(|r| r.5.clone()).collect::<Vec<_>>(),
+            "sport" => vec!["running"; n],
+        )?;
+        rt.store.upsert(&WORKOUT_STATUS, df)?;
+    }
+    if write && n_create + n_update > 0 {
+        // kalendář v runlabu hned ukáže, co je v hodinkách
+        let _ = sync_calendar(rt.clone(), sc).await;
+    }
+    let prefix = if write { "" } else { "nasucho: " };
+    let mut msg = format!("{prefix}vytvořit {n_create}, přepsat {n_update}, beze změny {n_same}");
+    if n_fail > 0 {
+        msg += &format!(", nejde {n_fail}");
+    }
+    if !review.is_empty() {
+        msg += &format!(", ke kontrole {} ({})", review.len(), review.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    if write && device.is_none() && n_create + n_update > 0 {
+        msg += "; hodinky neurčené, trénink je jen v kalendáři Garminu";
+    }
+    Ok(JobOutcome { records: (n_create + n_update) as i64, message: msg })
+}
+
+async fn push_create(sc: &Garmin, p: &push::Ready, date: &str, device: Option<i64>) -> Result<i64> {
+    use reqwest::Method;
+    let created = sc.send(Method::POST, "/workouts", &push::with_marker(p)).await?;
+    let id = created.get("workoutId").and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok())).ok_or_else(|| anyhow::anyhow!("most nevrátil workoutId"))?;
+    sc.send(Method::POST, &format!("/workouts/{id}/schedule"), &serde_json::json!({ "date": date })).await?;
+    if let Some(d) = device {
+        sc.send(Method::POST, &format!("/workouts/{id}/push"), &serde_json::json!({ "deviceId": d })).await?;
+    }
+    Ok(id)
+}
+
+async fn push_update(sc: &Garmin, p: &push::Ready, workout_id: i64, schedule_id: i64, move_to: Option<&str>, device: Option<i64>) -> Result<()> {
+    use reqwest::Method;
+    sc.send(Method::PUT, &format!("/workouts/{workout_id}"), &push::with_marker(p)).await?;
+    if let Some(d) = move_to {
+        sc.send(Method::PUT, &format!("/calendar/{schedule_id}"), &serde_json::json!({ "date": d })).await?;
+    }
+    if let Some(d) = device {
+        sc.send(Method::POST, &format!("/workouts/{workout_id}/push"), &serde_json::json!({ "deviceId": d })).await?;
+    }
+    Ok(())
 }
 
 /// Nastavení tepových zón z Garminu do profilu (#122); nový záznam jen při změně.
@@ -305,8 +485,8 @@ impl Module for GarminBridge {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let (http, http2, http3, http4, http5, http6, pause) =
-            (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
+        let (http, http2, http3, http4, http5, http6, http7, pause) =
+            (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
         let fails = self.fails.clone();
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
@@ -332,6 +512,12 @@ impl Module for GarminBridge {
             JobSpec::new("kalendar", "Tréninky v kalendáři Garminu", INTERVAL, move |rt| {
                 let sc = client(&http5, &rt.config(SOURCE));
                 sync_calendar(rt, sc)
+            }),
+            JobSpec::new("hodinky", "Tréninky z plánu do hodinek", INTERVAL, move |rt| {
+                let cfg = rt.config(SOURCE);
+                let sc = client(&http7, &cfg);
+                let (mode, device) = (cfg.get("push").unwrap_or("nasucho").trim().to_lowercase(), cfg.get("device_id").and_then(|d| d.trim().parse().ok()));
+                sync_push(rt, sc, mode, device)
             }),
         ]
     }
@@ -647,5 +833,102 @@ mod tests {
         assert!(client::hr_zones(&json!({"error": 1})).is_none());
         let a = activities_df(&[json!({"activityId": 1, "startTimeLocal": "2026-03-01 07:00:00", "vO2MaxValue": 52.0})]).unwrap();
         assert_eq!(runlab_core::web::col_f64(&a, "vo2max"), vec![Some(52.0)]);
+    }
+
+    /// Falešný most s kalendářem v paměti: zápisy tréninků, naplánování, push.
+    async fn push_bridge() -> (String, Arc<Mutex<Vec<serde_json::Value>>>, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::{extract::Path as P, routing::{post, put}};
+        let cal: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let pushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let workouts: Arc<Mutex<HashMap<i64, serde_json::Value>>> = Arc::default();
+        let (c1, c2, c3, w1, w2, w3, p1) = (cal.clone(), cal.clone(), cal.clone(), workouts.clone(), workouts.clone(), workouts.clone(), pushes.clone());
+        let app = Router::new()
+            .route("/calendar", get(move || { let c = c1.clone(); async move { Json(json!({"data": *c.lock().unwrap()})) } }))
+            .route("/devices", get(|| async { Json(json!({"data": [{"deviceId": 42, "productDisplayName": "Syntetické hodinky"}]})) }))
+            .route("/workouts", post(move |Json(b): Json<serde_json::Value>| { let w = w1.clone(); async move {
+                assert_eq!(b["sportType"]["sportTypeKey"], "running");
+                let mut w = w.lock().unwrap();
+                let id = 900 + w.len() as i64;
+                w.insert(id, b);
+                Json(json!({"data": {"workoutId": id}}))
+            } }))
+            .route("/workouts/{id}", put(move |P(id): P<i64>, Json(b): Json<serde_json::Value>| { let (w, c) = (w2.clone(), c2.clone()); async move {
+                w.lock().unwrap().insert(id, b.clone());
+                for e in c.lock().unwrap().iter_mut().filter(|e| e["workout"]["workoutId"] == id) {
+                    e["workout"]["description"] = b["description"].clone();
+                }
+                Json(json!({"data": {}}))
+            } }))
+            .route("/workouts/{id}/schedule", post(move |P(id): P<i64>, Json(b): Json<serde_json::Value>| { let (w, c) = (w3.clone(), c3.clone()); async move {
+                let desc = w.lock().unwrap()[&id]["description"].clone();
+                let mut c = c.lock().unwrap();
+                let sid = 5000 + c.len() as i64;
+                c.push(json!({"workoutScheduleId": sid, "calendarDate": b["date"], "workout": {"workoutId": id, "description": desc}}));
+                Json(json!({"data": {"workoutScheduleId": sid}}))
+            } }))
+            .route("/workouts/{id}/push", post(move |Json(b): Json<serde_json::Value>| { let p = p1.clone(); async move {
+                assert_eq!(b["deviceId"], 42);
+                p.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Json(json!({"data": {}}))
+            } }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (format!("http://{addr}"), cal, pushes)
+    }
+
+    #[tokio::test]
+    async fn odeslani_do_hodinek() {
+        use polars::prelude::{col, lit, IntoLazy};
+        use runlab_core::schema::{PLAN_ENTRIES, WORKOUTS};
+        let dir = tmp("push");
+        let (url, cal, pushes) = push_bridge().await;
+        let rt = runtime(&dir, url, KEY);
+        let d1 = (Local::now().date_naive() + Duration::days(2)).to_string();
+        let d2 = (Local::now().date_naive() + Duration::days(3)).to_string();
+        let today = Local::now().date_naive().to_string();
+        let plan = df!("id" => ["sheet:a", "sheet:b", "sheet:c"], "athlete_id" => [1i64; 3], "source" => ["sheet"; 3],
+            "external_id" => [d1.as_str(), d2.as_str(), today.as_str()], "date" => [d1.as_str(), d2.as_str(), today.as_str()],
+            "text" => ["Volný běh 10km", "Fartlek nejasný", "Volný běh 5km"], "status" => ["planned"; 3]).unwrap();
+        rt.store.upsert(&PLAN_ENTRIES, plan).unwrap();
+        let steps = r#"[{"kind":"interval","end":"distance","meters":10000.0,"note":"Z2"}]"#;
+        let wo = |h: &str| df!("id" => ["plan-parser:sheet:a", "plan-parser:sheet:b", "plan-parser:sheet:c"], "athlete_id" => [1i64; 3],
+            "source" => ["plan-parser"; 3], "plan_entry_id" => ["sheet:a", "sheet:b", "sheet:c"], "name" => ["Volný běh 10 km", "", "Volný běh 5 km"],
+            "steps_json" => [steps, "[]", steps], "status" => ["ok", "review", "ok"], "reason" => ["", "nerozumím", ""], "plan_hash" => [h, "x", "y"]).unwrap();
+        rt.store.upsert(&WORKOUTS, wo("h1")).unwrap();
+        let sc = || client(&reqwest::Client::new(), &rt.config(SOURCE));
+
+        // nasucho: nic se nezapíše, jen stav pending
+        let o = sync_push(rt.clone(), sc(), "nasucho".into(), None).await.unwrap();
+        assert!(o.message.starts_with("nasucho: vytvořit 1, přepsat 0") && o.message.contains("ke kontrole 1"), "{}", o.message);
+        assert!(cal.lock().unwrap().is_empty());
+        let ws = rt.store.read(&WORKOUT_STATUS).unwrap().unwrap();
+        assert_eq!(col_str(&ws, "state"), ["pending"]);
+        assert_eq!(col_str(&ws, "error"), ["nasucho: vytvořit"]);
+
+        // zápis: vytvoří, naplánuje, pošle do hodinek (jediné zařízení z /devices); dnešek se nemění
+        let o = sync_push(rt.clone(), sc(), "zapisovat".into(), None).await.unwrap();
+        assert_eq!(o.records, 1, "{}", o.message);
+        {
+            let c = cal.lock().unwrap();
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0]["calendarDate"], d1.as_str());
+            let desc = c[0]["workout"]["description"].as_str().unwrap();
+            assert!(desc.starts_with("Volný běh 10km\n\n#r ") && desc.ends_with(&d1), "{desc}");
+        }
+        assert_eq!(pushes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let ws = rt.store.read(&WORKOUT_STATUS).unwrap().unwrap().lazy().filter(col("workout_id").eq(lit("plan-parser:sheet:a"))).collect().unwrap();
+        assert_eq!((col_str(&ws, "state"), col_str(&ws, "external_id")), (vec!["sent".to_string()], vec!["900".to_string()]));
+
+        // podruhé beze změny, po změně plánu přepsat (žádný nový trénink)
+        let o = sync_push(rt.clone(), sc(), "zapisovat".into(), None).await.unwrap();
+        assert!(o.message.contains("beze změny 1"), "{}", o.message);
+        rt.store.upsert(&WORKOUTS, wo("h2")).unwrap();
+        let o = sync_push(rt.clone(), sc(), "zapisovat".into(), Some(42)).await.unwrap();
+        assert!(o.message.starts_with("vytvořit 0, přepsat 1"), "{}", o.message);
+        assert_eq!(cal.lock().unwrap().len(), 1);
+        assert_eq!(sync_push(rt.clone(), sc(), "vypnuto".into(), None).await.unwrap().records, 0);
+        assert!(sync_push(rt.clone(), sc(), "cokoli".into(), None).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

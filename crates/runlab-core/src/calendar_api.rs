@@ -89,13 +89,32 @@ pub struct WorkoutPreview {
     pub lines: Vec<String>,
     /// Odhad vzdálenosti v km (časové úseky po 6:00/km).
     pub km: Option<f64>,
+    /// Odeslání do hodinek (#106): `pending` (nasucho, co by se stalo), `sent`, `failed`.
+    pub push: Option<PushState>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct PushState {
+    pub state: String,
+    pub note: Option<String>,
+    pub at: Option<String>,
 }
 
 /// Tréninky k položkám plánu podle `plan_entry_id`.
 fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPreview>> {
     let Some(df) = rt.store.read(&WORKOUTS)? else { return Ok(HashMap::new()) };
-    let (plan, name, steps, status, reason) =
-        (col_str(&df, "plan_entry_id"), col_str(&df, "name"), col_str(&df, "steps_json"), col_str(&df, "status"), col_str(&df, "reason"));
+    let mut pushed: HashMap<String, PushState> = HashMap::new();
+    if let Some(ws) = rt.store.read(&WORKOUT_STATUS)? {
+        let (wid, state, err, at) = (col_str(&ws, "workout_id"), col_str(&ws, "state"), col_str(&ws, "error"), col_str(&ws, "sent_at"));
+        for i in 0..ws.height() {
+            if ["pending", "sent", "failed"].contains(&state[i].as_str()) {
+                let opt = |s: &String| (!s.is_empty()).then(|| s.clone());
+                pushed.insert(wid[i].clone(), PushState { state: state[i].clone(), note: opt(&err[i]), at: opt(&at[i]) });
+            }
+        }
+    }
+    let (id, plan, name, steps, status, reason) =
+        (col_str(&df, "id"), col_str(&df, "plan_entry_id"), col_str(&df, "name"), col_str(&df, "steps_json"), col_str(&df, "status"), col_str(&df, "reason"));
     let mut out = HashMap::new();
     for i in 0..df.height() {
         if plan[i].is_empty() {
@@ -113,6 +132,7 @@ fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPreview>> {
                 reason: (!ok).then(|| if reason[i].is_empty() { "trénink nejde převést".to_string() } else { reason[i].clone() }),
                 lines: w.as_ref().filter(|_| ok).map(|w| w.lines()).unwrap_or_default(),
                 km: w.as_ref().filter(|_| ok).map(|w| (w.est_meters() / 100.0).round() / 10.0).filter(|k| *k > 0.0),
+                push: pushed.remove(&id[i]),
             },
         );
     }
@@ -691,6 +711,13 @@ mod tests {
         let y = w.days[0].plans[0].workout.as_ref().unwrap();
         assert_eq!((y.status.as_str(), y.reason.as_deref()), ("review", Some("nerozumím části «klus»")));
         assert!(w.days[2].plans[0].workout.is_none());
+        assert!(x.push.is_none());
+        let ws = df!("athlete_id" => [crate::schema::DEFAULT_ATHLETE], "workout_id" => ["x:1"], "target" => ["garmin"],
+            "date" => ["2026-03-05"], "state" => ["pending"], "error" => ["nasucho: vytvořit"]).unwrap();
+        rt.store.upsert(&WORKOUT_STATUS, ws).unwrap();
+        let m = build(&rt, d("2026-03-01"), d("2026-03-06")).unwrap();
+        let p = m.weeks[1].days[3].plans[0].workout.as_ref().unwrap().push.as_ref().unwrap();
+        assert_eq!((p.state.as_str(), p.note.as_deref()), ("pending", Some("nasucho: vytvořit")));
     }
 
     #[test]

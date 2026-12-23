@@ -55,6 +55,9 @@ services:
       GARMIN_URL: http://garmin-connect:8000
       GARMIN_API_KEY: ${GARMIN_API_KEY}
       SYNC_FROM: ${SYNC_FROM:-}
+      # tréninky z plánu do hodinek: vypnuto / nasucho (jen ukáže, co by poslal) / zapisovat
+      GARMIN_PUSH: ${GARMIN_PUSH:-nasucho}
+      GARMIN_DEVICE_ID: ${GARMIN_DEVICE_ID:-}
       TZ: ${TZ:-Europe/Prague}
     volumes:
       - ${RUNLAB_DATA_DIR:?nastav RUNLAB_DATA_DIR (složka pro data runlabu)}:/data
