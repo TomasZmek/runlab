@@ -49,6 +49,15 @@ def race_predictions():
             "time10K": round(3120 * k), "timeHalfMarathon": round(6900 * k), "timeMarathon": round(14600 * k)}
 
 
+@app.get("/hr-zones")
+def hr_zones():
+    # vymyšlené nastavení zón v Garmin Connect (tvar jako biometric-service/heartRateZones)
+    base = {"trainingMethod": "LACTATE_THRESHOLD", "maxHeartRateUsed": 185, "restingHeartRateUsed": 50,
+            "lactateThresholdHeartRateUsed": 165}
+    return [{**base, "sport": "DEFAULT", "zone1Floor": 105, "zone2Floor": 125, "zone3Floor": 140, "zone4Floor": 152, "zone5Floor": 162},
+            {**base, "sport": "RUNNING", "zone1Floor": 110, "zone2Floor": 130, "zone3Floor": 145, "zone4Floor": 155, "zone5Floor": 165}]
+
+
 @app.get("/calendar")
 def calendar(start: str, end: str):
     # vymyšlené tréninky v kalendáři Garminu: každý druhý den od zítřka, týden dopředu

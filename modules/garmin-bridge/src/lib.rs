@@ -144,6 +144,22 @@ async fn sync_predictions(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
     Ok(JobOutcome { records: n as i64, message: format!("změněné predikce: {n} (k {day})") })
 }
 
+/// Nastavení tepových zón z Garminu do profilu (#122); nový záznam jen při změně.
+/// Jádro je použije, když pro daný den není laktátový test.
+async fn sync_hr_zones(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
+    let v = sc.get("/hr-zones").await?;
+    let Some((from, max, note)) = client::hr_zones(&v) else {
+        return Ok(JobOutcome { records: 0, message: "Garmin nevrátil použitelné zóny".into() });
+    };
+    let z = runlab_core::zones::ZoneSet { from, max, note, ..Default::default() };
+    let today = Local::now().date_naive().to_string();
+    Ok(if runlab_core::zones::save_garmin(&rt, SOURCE, &today, &z)? {
+        JobOutcome { records: 1, message: format!("nové nastavení zón od {today}") }
+    } else {
+        JobOutcome { records: 0, message: "zóny beze změny".into() }
+    })
+}
+
 /// Nejnovější predikce z Garminu uložené v profilu.
 fn latest_profile(rt: &Runtime) -> Result<std::collections::HashMap<String, f64>> {
     use polars::prelude::*;
@@ -289,8 +305,8 @@ impl Module for GarminBridge {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let (http, http2, http3, http4, http5, pause) =
-            (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
+        let (http, http2, http3, http4, http5, http6, pause) =
+            (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
         let fails = self.fails.clone();
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
@@ -308,6 +324,10 @@ impl Module for GarminBridge {
             JobSpec::new("predikce", "Predikce závodních časů z Garminu", INTERVAL * 12, move |rt| {
                 let sc = client(&http4, &rt.config(SOURCE));
                 sync_predictions(rt, sc)
+            }),
+            JobSpec::new("zony", "Tepové zóny z nastavení Garminu", INTERVAL * 12, move |rt| {
+                let sc = client(&http6, &rt.config(SOURCE));
+                sync_hr_zones(rt, sc)
             }),
             JobSpec::new("kalendar", "Tréninky v kalendáři Garminu", INTERVAL, move |rt| {
                 let sc = client(&http5, &rt.config(SOURCE));
@@ -356,6 +376,15 @@ mod tests {
                 get(|| async {
                     Json(json!({"data": {"calendarDate": "2026-03-01", "time5K": 1490.0, "time10K": 3105.4,
                         "timeHalfMarathon": 6890.0, "timeMarathon": 0}}))
+                }),
+            )
+            .route(
+                "/hr-zones",
+                get(|| async {
+                    Json(json!({"data": [
+                        {"sport": "DEFAULT", "trainingMethod": "HR_MAX", "zone1Floor": 100, "zone2Floor": 120, "zone3Floor": 135, "zone4Floor": 150, "zone5Floor": 160, "maxHeartRateUsed": 185},
+                        {"sport": "RUNNING", "trainingMethod": "LACTATE_THRESHOLD", "zone1Floor": 110, "zone2Floor": 130, "zone3Floor": 144, "zone4Floor": 154, "zone5Floor": 160, "maxHeartRateUsed": 186}
+                    ]}))
                 }),
             )
             .route(
@@ -508,6 +537,15 @@ mod tests {
         let r = jobs::run_job(&rt, SOURCE, "predikce").await;
         assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 0), "{r:?}");
 
+        // zóny z nastavení Garminu: běžecký profil, podruhé beze změny
+        let r = jobs::run_job(&rt, SOURCE, "zony").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 1), "{r:?}");
+        let g = runlab_core::zones::list_garmin(&rt).unwrap();
+        assert_eq!((g[0].1.from, g[0].1.max), ([110.0, 130.0, 144.0, 154.0, 160.0], Some(186.0)));
+        assert_eq!(g[0].1.note, "Garmin RUNNING, LACTATE_THRESHOLD");
+        let r = jobs::run_job(&rt, SOURCE, "zony").await;
+        assert!(matches!(r, jobs::RunResult::Ok(ref o) if o.records == 0), "{r:?}");
+
         // kalendář: okno se nahradí celé, odebraný trénink zmizí; starší řádky mimo okno zůstanou
         let old = df!("athlete_id" => [DEFAULT_ATHLETE], "workout_id" => ["garmin-cal:1"], "target" => [WATCH_TARGET],
             "date" => ["2020-01-01"], "state" => ["scheduled"]).unwrap();
@@ -602,6 +640,11 @@ mod tests {
         assert_eq!(client::predictions(&arr, today).unwrap(), ("2026-03-04".into(), vec![("pred_5k", 1495.0)]));
         assert!(client::predictions(&json!(null), today).is_none());
         assert!(client::predictions(&json!({"time5K": 0}), today).is_none());
+        // zóny: bez běžeckého profilu výchozí, nestoupající hranice = nic
+        let def = json!([{"sport": "DEFAULT", "zone1Floor": 100, "zone2Floor": 120, "zone3Floor": 135, "zone4Floor": 150, "zone5Floor": 160, "maxHeartRateUsed": 150}]);
+        assert_eq!(client::hr_zones(&def).unwrap(), ([100.0, 120.0, 135.0, 150.0, 160.0], None, "Garmin DEFAULT, ?".into()));
+        assert!(client::hr_zones(&json!([{"sport": "RUNNING", "zone1Floor": 100, "zone2Floor": 90}])).is_none());
+        assert!(client::hr_zones(&json!({"error": 1})).is_none());
         let a = activities_df(&[json!({"activityId": 1, "startTimeLocal": "2026-03-01 07:00:00", "vO2MaxValue": 52.0})]).unwrap();
         assert_eq!(runlab_core::web::col_f64(&a, "vo2max"), vec![Some(52.0)]);
     }

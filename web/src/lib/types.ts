@@ -91,7 +91,7 @@ export type ActivityDetail = {
 // ---------- zóny ----------
 
 /** Hranice zón platné pro den (horní u Z5 jen když je znám max. tep). */
-export type Zones = { bounds: [number, number | null][]; source: string; kind: 'test' | 'percent'; lt1: number | null; lt2: number | null };
+export type Zones = { bounds: [number, number | null][]; source: string; kind: 'test' | 'garmin' | 'percent'; lt1: number | null; lt2: number | null };
 export type LactateStep = { speed: number | null; hr: number | null; lactate: number | null };
 export type ZoneSet = {
   from: number[];
