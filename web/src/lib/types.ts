@@ -120,6 +120,10 @@ export type CalPlan = {
   feeling: string | null;
   /** Jen u tréninků v příštích dvou týdnech, když runlab zná kalendář Garminu. */
   in_watch: boolean | null;
+  /** Trénink v hodinkách přiřazený k položce (není pak v `CalDay.watch`). */
+  watch: CalWatch | null;
+  /** Spárovaná aktivita (není pak v `CalDay.acts`). */
+  act: CalAct | null;
 };
 export type CalWatch = { name: string; sport: string | null };
 export type CalAct = { id: string; name: string; type: string; group: string; km: number | null; paired: boolean };
