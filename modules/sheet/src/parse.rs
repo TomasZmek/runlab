@@ -105,7 +105,10 @@ pub fn week_monday(range: &str, year: i32) -> Option<NaiveDate> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanDay {
+    /// Den, kdy se trénink běží (po přesunu cílový den).
     pub date: NaiveDate,
+    /// Den podle řádku tabulky; liší se od `date`, když skutečnost říká „přesun na neděli“ (#22).
+    pub original: NaiveDate,
     pub text: String,
     pub actual: String,
     pub rpe: Option<f64>,
@@ -133,8 +136,11 @@ pub fn plan_sheet(name: &str, g: &Grid) -> (Vec<PlanDay>, usize) {
             continue;
         }
         let rpe = number(cell(g, r, 7)).filter(|v| (1.0..=10.0).contains(v));
+        let original = m + Duration::days(idx);
+        let actual = cell(g, r, 4);
         out.push(PlanDay {
-            date: m + Duration::days(idx),
+            date: moved_to(actual).map_or(original, |t| m + Duration::days(t)),
+            original,
             text,
             actual: cell(g, r, 4).to_string(),
             rpe,
@@ -142,6 +148,32 @@ pub fn plan_sheet(name: &str, g: &Grid) -> (Vec<PlanDay>, usize) {
         });
     }
     (out, skipped)
+}
+
+/// Přesun ve sloupci skutečnosti („přesun na neděli“, „posunuto na středu“): index cílového dne
+/// v týdnu. Stejné pravidlo jako workflow tabulka → Notion v n8n, aby ID plánu i datum seděly.
+pub fn moved_to(actual: &str) -> Option<i64> {
+    let words: Vec<String> = norm(actual).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    let start = words.iter().position(|w| w.starts_with("presun") || w.starts_with("posun"))?;
+    // do 4 slov mezi slovesem a „na“ (např. „přesun kvůli práci na neděli“)
+    let na = (start + 1..words.len().min(start + 6)).find(|&i| words[i] == "na")?;
+    let day = words.get(na + 1)?;
+    Some(match day.as_str() {
+        "pondeli" => 0,
+        "utery" => 1,
+        "stredu" | "streda" => 2,
+        "ctvrtek" => 3,
+        "patek" => 4,
+        "sobotu" | "sobota" => 5,
+        "nedeli" | "nedele" => 6,
+        _ => return None,
+    })
+}
+
+/// Je ve skutečnosti přesun (i nejasný)? Takový den není „hotovo“.
+pub fn is_move(actual: &str) -> bool {
+    let n = norm(actual);
+    n.contains("presun") || n.contains("posun")
 }
 
 /// Dotazník: tempa (`T5`, `T10`, `Thalf`, `Tmar`), PB, cíle a týdenní rozvrh jako položky profilu.
@@ -399,11 +431,27 @@ mod tests {
         let (days, skipped) = plan_sheet("Tréninkový plán 2027", &grid);
         assert_eq!(skipped, 0);
         assert_eq!(days.len(), 4, "prázdný den se přeskočí");
-        assert_eq!(days[0], PlanDay { date: d(2026, 12, 28), text: "Volný běh 10km".into(), actual: "10 km, 5:40".into(), rpe: Some(4.0), comment: "dobré".into() });
+        assert_eq!(days[0], PlanDay { date: d(2026, 12, 28), original: d(2026, 12, 28), text: "Volný běh 10km".into(), actual: "10 km, 5:40".into(), rpe: Some(4.0), comment: "dobré".into() });
         assert_eq!(days[1].date, d(2026, 12, 30));
         assert_eq!(days[2].rpe, None, "RPE mimo 1–10 se zahodí");
         assert_eq!(days[3].date, d(2027, 1, 4), "pondělí bez rozsahu = předchozí + 7");
         assert!(plan_sheet("List bez roku", &grid).0.is_empty());
+    }
+
+    #[test]
+    fn presun_dne() {
+        assert_eq!(moved_to("přesun na neděli"), Some(6));
+        assert_eq!(moved_to("Posunuto kvůli práci na středu"), Some(2));
+        assert_eq!(moved_to("přesun na příští týden"), None, "nejasný cíl");
+        assert_eq!(moved_to("10 km, 5:40"), None);
+        assert!(is_move("přesun na příští týden") && !is_move("10 km"));
+        let grid = g(&[
+            &["", "", "Den", "Trénink - plán", "Trénink - skutečnost"],
+            &["28/12 - 3/1", "1", "Pondělí", "Volný běh 10km", ""],
+            &["", "", "Úterý", "Intervaly 6x1km", "přesun na čtvrtek"],
+        ]);
+        let (days, _) = plan_sheet("Tréninkový plán 2027", &grid);
+        assert_eq!((days[1].original, days[1].date), (d(2026, 12, 29), d(2026, 12, 31)));
     }
 
     #[test]
