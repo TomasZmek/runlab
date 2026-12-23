@@ -58,13 +58,65 @@ def hr_zones():
             {**base, "sport": "RUNNING", "zone1Floor": 110, "zone2Floor": 130, "zone3Floor": 145, "zone4Floor": 155, "zone5Floor": 165}]
 
 
+# tréninky zapsané přes POST /workouts a naplánované přes /schedule (jen v paměti)
+WORKOUTS: dict[int, dict] = {}
+SCHEDULED: list[dict] = []
+
+
 @app.get("/calendar")
 def calendar(start: str, end: str):
     # vymyšlené tréninky v kalendáři Garminu: každý druhý den od zítřka, týden dopředu
     names = ["Rozklus 8 km", "Intervaly 6×800 m", "Tempo 5 km", "Dlouhý běh 16 km"]
     today = date.today()
-    return [{"workoutScheduleId": 9000 + i, "workoutId": 800 + i, "date": str(today + timedelta(days=1 + 2 * i)),
+    fake = [{"workoutScheduleId": 9000 + i, "workoutId": 800 + i, "date": str(today + timedelta(days=1 + 2 * i)),
              "workoutName": names[i % len(names)], "sportTypeKey": "running"} for i in range(4)]
+    own = [{"workoutScheduleId": s["id"], "calendarDate": s["date"], "date": s["date"], "workoutId": s["workoutId"],
+            "workoutName": WORKOUTS[s["workoutId"]].get("workoutName"), "sportTypeKey": "running",
+            "workout": {"workoutId": s["workoutId"], "workoutName": WORKOUTS[s["workoutId"]].get("workoutName"),
+                        "description": WORKOUTS[s["workoutId"]].get("description")}}
+           for s in SCHEDULED if start <= s["date"] <= end]
+    return fake + own
+
+
+@app.get("/devices")
+def devices():
+    return [{"deviceId": 4242, "productDisplayName": "Vymyšlené hodinky", "primaryActivityTrackerIndicator": True}]
+
+
+@app.post("/workouts")
+async def create_workout(request: Request):
+    body = await request.json()
+    wid = 7000 + len(WORKOUTS)
+    WORKOUTS[wid] = body
+    return {"workoutId": wid, "workoutName": body.get("workoutName")}
+
+
+@app.put("/workouts/{wid}")
+async def update_workout(wid: int, request: Request):
+    WORKOUTS[wid] = await request.json()
+    return {}
+
+
+@app.post("/workouts/{wid}/schedule")
+async def schedule_workout(wid: int, request: Request):
+    body = await request.json()
+    sid = 8000 + len(SCHEDULED)
+    SCHEDULED.append({"id": sid, "workoutId": wid, "date": body["date"]})
+    return {"workoutScheduleId": sid}
+
+
+@app.put("/calendar/{sid}")
+async def reschedule(sid: int, request: Request):
+    body = await request.json()
+    for s in SCHEDULED:
+        if s["id"] == sid:
+            s["date"] = body["date"]
+    return {}
+
+
+@app.post("/workouts/{wid}/push")
+def push_workout(wid: int):
+    return {}
 @app.get("/wellness/hrv")
 def hrv(day: str): return {"hrvSummary": {"lastNightAvg": random.randint(45, 75)}}
 @app.get("/wellness/rhr")

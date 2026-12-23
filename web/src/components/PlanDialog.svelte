@@ -32,6 +32,8 @@
   });
 
   const editable = $derived(!plan || plan.manual);
+  const ps = $derived(plan?.workout?.push ?? null);
+  const fmtAt = (s: string | null) => (s ? new Date(s).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
   // kroky tréninku: odsazené řádky patří pod opakování nad nimi
   const steps = $derived.by(() => {
     const out: { line: string; sub: string[] }[] = [];
@@ -89,6 +91,13 @@
       <section class="wo" aria-label="Trénink do hodinek">
         {#if plan.workout.status === 'ok'}
           <h3>{plan.workout.name}{#if plan.workout.km}<span class="muted">&nbsp;· cca {plan.workout.km.toLocaleString('cs-CZ')} km</span>{/if}</h3>
+          {#if ps}
+            <p class={['push', ps.state]}>
+              {#if ps.state === 'sent'}✓ V hodinkách (odesláno {fmtAt(ps.at)})
+              {:else if ps.state === 'failed'}⚠ Odeslání se nepovedlo: {ps.note}
+              {:else}Do hodinek zatím neposláno ({ps.note}){/if}
+            </p>
+          {/if}
           <ol>
             {#each steps as s, i (i)}
               <li>
@@ -191,6 +200,16 @@
     margin: 0;
     padding-left: 18px;
     list-style: circle;
+  }
+  .push {
+    margin: 0 0 4px;
+    color: var(--text-2);
+  }
+  .push.sent {
+    color: var(--ok);
+  }
+  .push.failed {
+    color: var(--warn);
   }
   .wo .warn {
     margin: 0;

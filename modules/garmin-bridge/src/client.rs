@@ -31,6 +31,18 @@ impl Garmin {
         }
         Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null))
     }
+
+    /// Zápis přes most (`POST`/`PUT` s JSON tělem), jen endpointy pro tréninky (#106).
+    pub async fn send(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<Value> {
+        let r = self.http.request(method.clone(), format!("{}{}", self.base, path)).bearer_auth(&self.key).json(body).send().await?;
+        let status = r.status();
+        let mut body: Value = r.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let err = body.get("error").and_then(Value::as_str).unwrap_or("bez popisu");
+            anyhow::bail!("garmin {method} {path}: {status} {err}");
+        }
+        Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null))
+    }
 }
 
 fn f(v: &Value, k: &str) -> Option<f64> {
