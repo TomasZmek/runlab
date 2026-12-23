@@ -131,6 +131,7 @@ pub fn router(rt: Arc<Runtime>, web_dir: PathBuf) -> Router {
         .with_state(rt.clone())
         .merge(crate::activity_api::router(rt.clone()))
         .merge(crate::calendar_api::router(rt.clone()))
+        .merge(crate::watch_api::router(rt.clone()))
         .merge(crate::admin_api::router(rt.clone()))
         .merge(crate::zones::router(rt));
     let app = Router::new()
