@@ -167,9 +167,12 @@ pub static PLAN_ENTRIES: Table = Table {
 };
 
 /// Strukturovaný trénink; kroky jako JSON (formát doplní modul převodníku).
+/// Strukturovaný trénink k položce plánu (#29): `steps_json` = kroky (`workout::Step`), `status`
+/// `ok` | `review` (nejde převést, důvod v `reason`), `plan_hash` = otisk textu plánu a verze převodu.
+/// Verze 2 přidala `date`, `status`, `reason` a `plan_hash`.
 pub static WORKOUTS: Table = Table {
     name: "workouts",
-    version: 1,
+    version: 2,
     key: &["athlete_id", "id"],
     columns: &[
         t("id"),
@@ -178,6 +181,10 @@ pub static WORKOUTS: Table = Table {
         t("plan_entry_id"),
         t("name"),
         t("steps_json"),
+        t("date"),
+        t("status"),
+        t("reason"),
+        t("plan_hash"),
     ],
 };
 
