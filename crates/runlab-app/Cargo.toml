@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 # Moduly zkompilované do binárky; každý jde vypnout (`--no-default-features` = jen jádro).
 [features]
-default = ["mod-garmin-bridge", "mod-activity-map", "mod-sheet", "mod-costs", "mod-progress", "mod-readiness", "mod-race-prep", "mod-body"]
+default = ["mod-garmin-bridge", "mod-activity-map", "mod-sheet", "mod-costs", "mod-progress", "mod-readiness", "mod-race-prep", "mod-body", "mod-plan-parser"]
 mod-garmin-bridge = ["dep:runlab-mod-garmin-bridge"]
 mod-activity-map = ["dep:runlab-mod-activity-map"]
 mod-sheet = ["dep:runlab-mod-sheet"]
@@ -19,6 +19,7 @@ mod-readiness = ["dep:runlab-mod-readiness"]
 mod-race-prep = ["dep:runlab-mod-race-prep"]
 mod-costs = ["dep:runlab-mod-costs"]
 mod-body = ["dep:runlab-mod-body"]
+mod-plan-parser = ["dep:runlab-mod-plan-parser"]
 
 [dependencies]
 runlab-core.workspace = true
@@ -30,6 +31,7 @@ runlab-mod-readiness = { workspace = true, optional = true }
 runlab-mod-race-prep = { workspace = true, optional = true }
 runlab-mod-costs = { workspace = true, optional = true }
 runlab-mod-body = { workspace = true, optional = true }
+runlab-mod-plan-parser = { workspace = true, optional = true }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true

@@ -124,7 +124,10 @@ export type CalPlan = {
   watch: CalWatch | null;
   /** Spárovaná aktivita (není pak v `CalDay.acts`). */
   act: CalAct | null;
+  /** Trénink převedený z textu plánu (#29): kroky, nebo důvod, proč jde ke kontrole. */
+  workout: CalWorkout | null;
 };
+export type CalWorkout = { name: string; status: 'ok' | 'review'; reason: string | null; lines: string[]; km: number | null };
 export type CalWatch = { name: string; sport: string | null };
 export type CalAct = { id: string; name: string; type: string; group: string; km: number | null; paired: boolean };
 export type CalDay = {

@@ -2671,6 +2671,7 @@ dependencies = [
  "runlab-mod-body",
  "runlab-mod-costs",
  "runlab-mod-garmin-bridge",
+ "runlab-mod-plan-parser",
  "runlab-mod-progress",
  "runlab-mod-race-prep",
  "runlab-mod-readiness",
@@ -2760,6 +2761,18 @@ dependencies = [
  "runlab-core",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "runlab-mod-plan-parser"
+version = "0.9.1"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "polars",
+ "regex",
+ "runlab-core",
+ "serde_json",
 ]
 
 [[package]]
