@@ -152,7 +152,7 @@ pub fn pace_at_hr(runs: &[Run], months: &[String], band: impl Fn(NaiveDate) -> (
                     r.avg_hr.is_some_and(|h| h >= lo && h < hi)
                 })
                 .fold((0.0, 0.0), |(d, t), r| (d + r.distance_m, t + r.duration_s));
-            (dist > 0.0).then(|| time / (dist / 1000.0))
+            (dist > 0.0).then_some(time / (dist / 1000.0))
         })
         .collect()
 }
