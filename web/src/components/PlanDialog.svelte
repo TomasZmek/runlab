@@ -32,6 +32,17 @@
   });
 
   const editable = $derived(!plan || plan.manual);
+  const ps = $derived(plan?.workout?.push ?? null);
+  const fmtAt = (s: string | null) => (s ? new Date(s).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+  // kroky tréninku: odsazené řádky patří pod opakování nad nimi
+  const steps = $derived.by(() => {
+    const out: { line: string; sub: string[] }[] = [];
+    for (const l of plan?.workout?.lines ?? []) {
+      if (l.startsWith('  ') && out.length) out[out.length - 1].sub.push(l.trim());
+      else out.push({ line: l, sub: [] });
+    }
+    return out;
+  });
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
@@ -75,6 +86,31 @@
     {:else}
       <p class="text">{plan?.text}</p>
       <p class="muted small">Položka je z importu plánu, text a den se mění v tabulce trenéra.</p>
+    {/if}
+    {#if plan?.workout}
+      <section class="wo" aria-label="Trénink do hodinek">
+        {#if plan.workout.status === 'ok'}
+          <h3>{plan.workout.name}{#if plan.workout.km}<span class="muted">&nbsp;· cca {plan.workout.km.toLocaleString('cs-CZ')} km</span>{/if}</h3>
+          {#if ps}
+            <p class={['push', ps.state]}>
+              {#if ps.state === 'sent'}✓ V hodinkách (odesláno {fmtAt(ps.at)})
+              {:else if ps.state === 'failed'}⚠ Odeslání se nepovedlo: {ps.note}
+              {:else}Do hodinek zatím neposláno ({ps.note}){/if}
+            </p>
+          {/if}
+          <ol>
+            {#each steps as s, i (i)}
+              <li>
+                {s.line}
+                {#if s.sub.length}<ul>{#each s.sub as x, j (j)}<li>{x}</li>{/each}</ul>{/if}
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <p class="warn">⚠ Ke kontrole: {plan.workout.reason}</p>
+          <p class="small muted">Runlab tenhle zápis nepřevede na kroky, do hodinek ho nepošle.</p>
+        {/if}
+      </section>
     {/if}
     <div class="row">
       <label>Stav
@@ -145,6 +181,39 @@
   .row {
     display: flex;
     gap: 12px;
+  }
+  .wo {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    font-size: 0.8125rem;
+  }
+  .wo h3 {
+    margin: 0 0 4px;
+    font-size: 0.875rem;
+  }
+  .wo ol {
+    margin: 0;
+    padding-left: 20px;
+  }
+  .wo ul {
+    margin: 0;
+    padding-left: 18px;
+    list-style: circle;
+  }
+  .push {
+    margin: 0 0 4px;
+    color: var(--text-2);
+  }
+  .push.sent {
+    color: var(--ok);
+  }
+  .push.failed {
+    color: var(--warn);
+  }
+  .wo .warn {
+    margin: 0;
+    color: var(--warn);
   }
   .text {
     margin: 0;

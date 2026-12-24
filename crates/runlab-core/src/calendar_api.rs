@@ -9,7 +9,8 @@ use crate::{
     },
     manual::{delete_manual, find, plan_row, plan_update_row, race_row, F, PLAN_STATUS},
     runtime::Runtime,
-    schema::{CALENDAR_BLOCKS, PLAN_ENTRIES, RACES, SOURCE_MANUAL, WORKOUT_STATUS},
+    jobs::Event,
+    schema::{CALENDAR_BLOCKS, PLAN_ENTRIES, RACES, SOURCE_MANUAL, WORKOUTS, WORKOUT_STATUS},
     web::{col_f64, col_str},
 };
 use anyhow::{anyhow, bail, Result};
@@ -74,6 +75,68 @@ pub struct PlanItem {
     pub watch: Option<WatchItem>,
     /// Spárovaná aktivita (#127); v `Day::acts` pak už není.
     pub act: Option<ActItem>,
+    /// Trénink převedený z textu plánu (#29): kroky, nebo důvod, proč jde ke kontrole.
+    pub workout: Option<WorkoutPreview>,
+}
+
+/// Náhled strukturovaného tréninku k položce plánu (tabulka `workouts`).
+#[derive(Serialize, Debug, Clone)]
+pub struct WorkoutPreview {
+    pub name: String,
+    /// `ok` | `review`
+    pub status: String,
+    pub reason: Option<String>,
+    pub lines: Vec<String>,
+    /// Odhad vzdálenosti v km (časové úseky po 6:00/km).
+    pub km: Option<f64>,
+    /// Odeslání do hodinek (#106): `pending` (nasucho, co by se stalo), `sent`, `failed`.
+    pub push: Option<PushState>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct PushState {
+    pub state: String,
+    pub note: Option<String>,
+    pub at: Option<String>,
+}
+
+/// Tréninky k položkám plánu podle `plan_entry_id`.
+fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPreview>> {
+    let Some(df) = rt.store.read(&WORKOUTS)? else { return Ok(HashMap::new()) };
+    let mut pushed: HashMap<String, PushState> = HashMap::new();
+    if let Some(ws) = rt.store.read(&WORKOUT_STATUS)? {
+        let (wid, state, err, at) = (col_str(&ws, "workout_id"), col_str(&ws, "state"), col_str(&ws, "error"), col_str(&ws, "sent_at"));
+        for i in 0..ws.height() {
+            if ["pending", "sent", "failed"].contains(&state[i].as_str()) {
+                let opt = |s: &String| (!s.is_empty()).then(|| s.clone());
+                pushed.insert(wid[i].clone(), PushState { state: state[i].clone(), note: opt(&err[i]), at: opt(&at[i]) });
+            }
+        }
+    }
+    let (id, plan, name, steps, status, reason) =
+        (col_str(&df, "id"), col_str(&df, "plan_entry_id"), col_str(&df, "name"), col_str(&df, "steps_json"), col_str(&df, "status"), col_str(&df, "reason"));
+    let mut out = HashMap::new();
+    for i in 0..df.height() {
+        if plan[i].is_empty() {
+            continue;
+        }
+        let w = serde_json::from_str::<Vec<crate::workout::Step>>(&steps[i])
+            .ok()
+            .map(|steps| crate::workout::Workout { name: name[i].clone(), steps });
+        let ok = status[i] == "ok" && w.as_ref().is_some_and(|w| !w.steps.is_empty());
+        out.insert(
+            plan[i].clone(),
+            WorkoutPreview {
+                name: name[i].clone(),
+                status: if ok { "ok".into() } else { "review".into() },
+                reason: (!ok).then(|| if reason[i].is_empty() { "trénink nejde převést".to_string() } else { reason[i].clone() }),
+                lines: w.as_ref().filter(|_| ok).map(|w| w.lines()).unwrap_or_default(),
+                km: w.as_ref().filter(|_| ok).map(|w| (w.est_meters() / 100.0).round() / 10.0).filter(|k| *k > 0.0),
+                push: pushed.remove(&id[i]),
+            },
+        );
+    }
+    Ok(out)
 }
 
 /// Trénink naplánovaný v kalendáři Garminu (do hodinek se dostane při synchronizaci).
@@ -223,6 +286,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
     let watch = load_watch(rt, &from, &to)?;
     let watch_synced = watch.is_some();
     let watch = watch.unwrap_or_default();
+    let workouts = load_workouts(rt)?;
     let pairs = pair(&plans, &acts);
     let paired: HashMap<&String, ()> = pairs.values().map(|(a, _)| (a, ())).collect();
 
@@ -306,6 +370,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                         .then_some(pw.is_some() || day_watch.iter().any(Option::is_some)),
                     watch: pw,
                     act: pa.and_then(|(a, _)| day_acts.get(a).cloned()),
+                    workout: workouts.get(&p.id).cloned(),
                 });
             }
             day.watch = day_watch.into_iter().flatten().collect();
@@ -389,6 +454,7 @@ async fn plan_create(State(rt): State<Arc<Runtime>>, Json(v): Json<Value>) -> Re
     }) {
         Ok(id) => {
             audit("plan-zapsan", f.get("date").map(String::as_str).unwrap_or(""));
+            rt.publish(Event::PlanChanged { source: SOURCE_MANUAL.into() });
             (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
         }
         Err(e) => bad(e),
@@ -411,6 +477,7 @@ async fn plan_update(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String
     match res {
         Ok(()) => {
             audit("plan-upraven", &id);
+            rt.publish(Event::PlanChanged { source: SOURCE_MANUAL.into() });
             Json(serde_json::json!({ "id": id })).into_response()
         }
         Err(e) => bad(e),
@@ -421,6 +488,7 @@ async fn plan_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String
     match delete_manual(&rt, &PLAN_ENTRIES, &id) {
         Ok(()) => {
             audit("data-smazano", &format!("plan_entries {id}"));
+            rt.publish(Event::PlanChanged { source: SOURCE_MANUAL.into() });
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => bad(e),
@@ -628,6 +696,28 @@ mod tests {
         assert!(w.days[0].acts.is_empty(), "spárovaná aktivita není dvakrát");
         assert_eq!(w.days[1].acts.len(), 1);
         assert_eq!(w.km, 10.2, "km týdne se počítají dál");
+
+        // převedený trénink (#29): náhled kroků u plánu, nepřevedený s důvodem
+        let (p1, p2) = (w.days[3].plans[0].id.clone(), w.days[0].plans[0].id.clone());
+        let steps = r#"[{"kind":"interval","end":"distance","meters":8000.0,"pace_fast":330,"pace_slow":330}]"#;
+        let wo = df!("id" => ["x:1", "x:2"], "athlete_id" => [crate::schema::DEFAULT_ATHLETE; 2], "source" => ["x"; 2],
+            "plan_entry_id" => [p1.as_str(), p2.as_str()], "name" => ["Tempo 8 km", ""], "steps_json" => [steps, "[]"],
+            "status" => ["ok", "review"], "reason" => ["", "nerozumím části «klus»"]).unwrap();
+        rt.store.upsert(&WORKOUTS, wo).unwrap();
+        let m = build(&rt, d("2026-03-01"), d("2026-03-06")).unwrap();
+        let w = &m.weeks[1];
+        let x = w.days[3].plans[0].workout.as_ref().unwrap();
+        assert_eq!((x.status.as_str(), x.lines.clone(), x.km), ("ok", vec!["úsek 8 km @5:30".to_string()], Some(8.0)));
+        let y = w.days[0].plans[0].workout.as_ref().unwrap();
+        assert_eq!((y.status.as_str(), y.reason.as_deref()), ("review", Some("nerozumím části «klus»")));
+        assert!(w.days[2].plans[0].workout.is_none());
+        assert!(x.push.is_none());
+        let ws = df!("athlete_id" => [crate::schema::DEFAULT_ATHLETE], "workout_id" => ["x:1"], "target" => ["garmin"],
+            "date" => ["2026-03-05"], "state" => ["pending"], "error" => ["nasucho: vytvořit"]).unwrap();
+        rt.store.upsert(&WORKOUT_STATUS, ws).unwrap();
+        let m = build(&rt, d("2026-03-01"), d("2026-03-06")).unwrap();
+        let p = m.weeks[1].days[3].plans[0].workout.as_ref().unwrap().push.as_ref().unwrap();
+        assert_eq!((p.state.as_str(), p.note.as_deref()), ("pending", Some("nasucho: vytvořit")));
     }
 
     #[test]

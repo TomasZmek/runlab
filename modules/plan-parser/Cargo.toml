@@ -1,0 +1,13 @@
+[package]
+name = "runlab-mod-plan-parser"
+description = "Modul: deterministický převod zápisů trenérky (R2km, 6x1km (@5:45) s p-2min, …) na strukturovaný trénink bez LLM."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+runlab-core.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+polars.workspace = true
+serde_json.workspace = true
+regex.workspace = true

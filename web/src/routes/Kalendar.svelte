@@ -145,8 +145,11 @@
                   <i aria-hidden="true"></i><span>{p.text}</span>
                   <span class="sr-only">({stateLabel[p.state]}{p.in_watch === false ? ', není v hodinkách' : ''})</span>
                 </button>
-                {#if p.watch || p.act}
+                {#if p.watch || p.act || (p.workout?.status === 'review' && p.state === 'planned')}
                   <div class="pf">
+                    {#if p.workout?.status === 'review' && p.state === 'planned' && !p.watch}
+                      <span class="rv" title="Ke kontrole: {p.workout.reason}">⚠<span aria-hidden="true">ke kontrole</span><span class="sr-only">Trénink nejde převést: {p.workout.reason}</span></span>
+                    {/if}
                     {#if p.watch}
                       <span class="pw" title="V hodinkách: {p.watch.name}">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d={watchIcon} /></svg>{#if !p.act}<span aria-hidden="true">v hodinkách</span>{/if}<span class="sr-only">V hodinkách: {p.watch.name}</span>
@@ -390,6 +393,14 @@
     padding: 1px 2px;
     font-size: 0.6875rem;
     color: var(--info);
+  }
+  .rv {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 2px;
+    font-size: 0.6875rem;
+    color: var(--warn);
   }
   .pw svg {
     width: 14px;
