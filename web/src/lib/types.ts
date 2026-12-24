@@ -27,6 +27,15 @@ export type Overview = {
   next_race: { name: string; date: string; days: number; distance_m: number | null; goal_time_s: number | null } | null;
   recent: Activity[];
   cards: Card[];
+  /** Tréninky do hodinek od zítřka na 13 dní (#137). */
+  watch: {
+    from: string;
+    to: string;
+    runs: number;
+    sent: number;
+    pending: number;
+    issues: { date: string; plan_id: string; text: string; kind: 'review' | 'failed'; reason: string | null }[];
+  };
 };
 
 // ---------- aktivity ----------

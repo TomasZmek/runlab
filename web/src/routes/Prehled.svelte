@@ -85,6 +85,38 @@
 </header>
 {#if msg}<p class="msg" role="status">{msg}</p>{/if}
 
+{#snippet watchCard(w: Overview['watch'])}
+  <section class="card" aria-label="Do hodinek">
+    <div class="sec-head">
+      <h2>Do hodinek</h2>
+      <a href={`/app/kalendar?mesic=${w.from.slice(0, 7)}`} class="more" onclick={link}>Kalendář</a>
+    </div>
+    <p class="w-sum">
+      Příštích 14 dní: {w.runs}
+      {plural(w.runs, ['běh', 'běhy', 'běhů'])}, v hodinkách <b class="num">{w.sent}</b>{#if w.pending}, nasucho připraveno
+        <b class="num">{w.pending}</b>{/if}{#if w.issues.length}, ke kontrole <b class="num warn">{w.issues.length}</b>{/if}
+    </p>
+    {#if w.pending && !w.sent}
+      <p class="muted">Odesílání běží nasucho: runlab jen ukazuje, co by poslal. Zapisovat začne s <code>GARMIN_PUSH=zapisovat</code>.</p>
+    {/if}
+    {#if w.issues.length}
+      <ul class="w-issues">
+        {#each w.issues as i (i.plan_id)}
+          <li>
+            <a href={`/app/kalendar?mesic=${i.date.slice(0, 7)}`} onclick={link}>
+              <span class="w-date">{dayShort(i.date)}</span>
+              <span class="w-text">{i.text}</span>
+              <span class={['w-why', i.kind]}>{i.kind === 'failed' ? 'nepovedlo se odeslat' : 'ke kontrole'}{i.reason ? `: ${i.reason}` : ''}</span>
+            </a>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="ok">Všechny tréninky z plánu jsou převedené{w.sent ? ' a v hodinkách' : ''}.</p>
+    {/if}
+  </section>
+{/snippet}
+
 {#if error}
   <div class="card" role="alert">Přehled se nepodařilo načíst: {error}</div>
 {:else if !data}
@@ -192,6 +224,10 @@
         {/each}
       </div>
     </section>
+
+    {#if data.watch.runs}
+      {@render watchCard(data.watch)}
+    {/if}
 
     <section class="card" aria-label="Objem">
       {#if data.volume.length}
@@ -440,6 +476,39 @@
     background: var(--surface-2);
   }
 
+  .w-sum {
+    margin: 0 0 8px;
+  }
+  .w-sum .warn,
+  .w-why.failed {
+    color: var(--warn);
+  }
+  .w-issues {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .w-issues a {
+    display: grid;
+    grid-template-columns: 6.5em 1fr;
+    gap: 2px 12px;
+    padding: 8px 0;
+    border-top: 1px solid var(--line);
+    color: inherit;
+    text-decoration: none;
+  }
+  .w-date {
+    color: var(--text-2);
+  }
+  .w-why {
+    grid-column: 2;
+    color: var(--text-2);
+    font-size: 0.9em;
+  }
+  .ok {
+    color: var(--ok);
+    margin: 0;
+  }
   .list {
     padding: 8px 8px 12px;
   }

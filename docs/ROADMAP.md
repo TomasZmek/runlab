@@ -3,8 +3,8 @@
 Architektura jádro + moduly: docs/BLUEPRINT.md (kap. 9 je pořadí přestavby).
 
 Cíl: runlab je hlavní místo pro trénink. Přehled, progres, plán vs. skutečnost a příprava na závody.
-Notion je nanejvýš doplněk. n8n zůstává pro integrace (Google, OpenAI, Gmail) a zápis do hodinek,
-dokud se to nevyplatí přesunout.
+Notion je nanejvýš doplněk. n8n zůstává jen pro čtení tabulky trenérky (Google) a posílá ji do runlabu.
+Převod plánu na trénink a zápis do hodinek dělá runlab sám přes vlastní Garmin most (od v0.10.0).
 
 ## Výchozí stav (prosinec 2026, na NASu)
 - Kontejner `garmin-connect:8000` (python:3.12-bookworm + vlastní `server.py` nad knihovnou garminconnect):
@@ -24,10 +24,11 @@ dokud se to nevyplatí přesunout.
 
 ## Fáze 2: runlab převezme roli Notion
 - V runlabu stav tréninku (naplánováno / upraveno / hotovo / vynecháno), RPE, pocity, ruční úpravy plánu.
-- runlab nabídne `GET /api/plan?from&to` ve tvaru, který dnes n8n čte z Notion.
-  Workflow „plan do Garmin hodinek“ přepnout z Notion na runlab (jen vstupní uzel).
-- Zobrazit, co je v hodinkách: kalendář Garminu, co n8n poslalo, co čeká na kontrolu.
-- Workflow „plan trenerky do Notion“ a „rozbor behu do Notion“ vypnout, nebo nechat Notion jako zrcadlo.
+- ✅ Převod textu plánu na trénink v runlabu (modul `plan-parser`, bez AI) s náhledem kroků (#29).
+- ✅ runlab sám zapisuje tréninky do kalendáře Garminu a hodinek (#106), značka `#r` kompatibilní s n8n.
+- ✅ Co je v hodinkách: kalendář Garminu v Kalendáři, stav odeslání u plánu, na přehledu co čeká na kontrolu (#137).
+- n8n „tabulka trenérky do runlabu“ publikovat (#20), pak workflow „plan do Garmin hodinek“,
+  „plan trenerky do Notion“ a „rozbor behu do Notion“ vypnout.
 
 ## Fáze 3: příprava na závody a progres
 - Závody z listu Poznámky (datum, cílový čas): odpočet, cílové tempo, plán objemu do závodu.
@@ -36,7 +37,6 @@ dokud se to nevyplatí přesunout.
 - Omezení z kalendáře (dovolené, služebky) přímo v plánu.
 
 ## Později / k rozhodnutí
-- Převod textu plánu na trénink (dnes GPT-4o v n8n) přesunout do runlabu, s náhledem a editorem kroků.
-- Deterministický parser běžných zápisů jako levnější první krok, LLM jako záloha.
+- Editor kroků tréninku a LLM jako záloha pro zápisy, kterým parser nerozumí (#30).
 - Odhad délky volného běhu.
 - CI: `cargo test` a `clippy` na každý push.
