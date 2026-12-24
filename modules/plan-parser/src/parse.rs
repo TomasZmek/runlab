@@ -379,7 +379,8 @@ fn interval(seg: &str, st: &mut State, inner: bool) -> R<Option<Vec<Step>>> {
     let rec = match recovery(rest) {
         Some(r) => r,
         None if rov => Step::lap(Kind::Recovery),
-        None if inner => return Err(format!("chybí meziklus: «{seg}»")),
+        // „Long run 20km a v tom 4x10min tempově“: klus mezi úseky dopočítá `head` z celkové délky
+        None if inner => Step::lap(Kind::Recovery).note(GAP),
         None => return Err(format!("chybí pauza nebo meziklus: «{seg}»")),
     };
     let mut rep = Step::repeat(reps, vec![work, rec]);
@@ -473,6 +474,30 @@ fn sequence(s: &str) -> R<Vec<Step>> {
     Ok(items)
 }
 
+/// Značka meziklusu, který v zápisu chybí a dopočítá se z celkové délky běhu.
+const GAP: &str = "klus mezi úseky";
+
+/// „Long run 20km a v tom 4x10min tempově“ bez meziklusu: zbytek délky v Z2 rovnoměrně
+/// před úseky a mezi ně (poslední klus je zároveň výklus).
+fn spread_gaps(total_m: f64, mut steps: Vec<Step>, total_label: &str) -> R<Vec<Step>> {
+    let est: f64 = steps.iter().map(|s| s.est_meters(420.0)).sum();
+    let reps: u32 = steps.iter().filter(|s| s.kind == Kind::Repeat).map(|s| s.repeats.unwrap_or(1)).sum();
+    let rest = total_m - est;
+    let gap = (rest / (reps + 1) as f64 / 100.0).round() * 100.0;
+    if reps == 0 || gap < 400.0 {
+        return Err(format!("úseky se do {total_label} nevejdou s klusem mezi nimi"));
+    }
+    for r in steps.iter_mut() {
+        for x in r.steps.iter_mut().filter(|x| x.note.as_deref() == Some(GAP)) {
+            *x = Step::distance(Kind::Recovery, gap).note("Z2 klus");
+        }
+    }
+    let wu = ((rest - gap * reps as f64) / 100.0).round() * 100.0;
+    let mut out = vec![Step::distance(Kind::Warmup, wu).note(format!("Z2 rozklus, klus dopočten do {total_label}"))];
+    out.extend(steps);
+    Ok(out)
+}
+
 /// Fartlek a „… Nkm a v tom …“: rozklus a výklus se dopočítají do celkové délky (jako v n8n).
 fn fill_total(total_m: f64, inner: Vec<Step>, total_label: &str) -> Vec<Step> {
     const WARMUP: f64 = 2000.0;
@@ -535,6 +560,10 @@ fn head(seg: &str, st: &mut State) -> R<bool> {
         let steps = interval(&inner, &mut sub, true)?.ok_or_else(|| format!("nerozumím části «{inner}»"))?;
         let fartlek = label_l.contains("fartlek");
         let rov = steps.iter().any(|s| s.steps.iter().any(|x| x.note.as_deref().is_some_and(|n| n.contains("rovinka"))));
+        let gap = steps.iter().any(|s| s.steps.iter().any(|x| x.note.as_deref() == Some(GAP)));
+        if gap && fartlek {
+            return Err(format!("chybí meziklus: «{inner}»"));
+        }
         let steps: Vec<Step> = if fartlek {
             // meziklus ve fartleku je lehký klus v Z2, nikdy zastavení
             steps
@@ -564,7 +593,8 @@ fn head(seg: &str, st: &mut State) -> R<bool> {
             st.steps.push(run.note(format!("celkem {total_label}")));
             st.steps.extend(steps);
         } else {
-            st.steps.extend(fill_total(amount * 1000.0, steps, &total_label));
+            let filled = if gap { spread_gaps(amount * 1000.0, steps, &total_label)? } else { fill_total(amount * 1000.0, steps, &total_label) };
+            st.steps.extend(filled);
             if let Some(first) = st.steps.first_mut() {
                 for n in paren_notes(&main_rest) {
                     first.note = Some(match first.note.take() {
@@ -928,6 +958,19 @@ mod tests {
     }
 
     #[test]
+    fn long_run_s_useky_bez_meziklusu() {
+        let p = parse("Long run 20km a v tom 4x10min lehce tempově (@6:00-5:50)").unwrap();
+        assert_eq!(
+            p.workout.lines(),
+            ["rozklus 2,8 km (Z2 rozklus, klus dopočten do 20 km)", "4×", "  úsek 10 min @5:50–6:00", "  meziklus 2,6 km (Z2 klus)"]
+        );
+        let total: f64 = p.workout.steps.iter().map(|s| s.est_meters(420.0)).sum();
+        assert!((total - 20000.0).abs() < 300.0, "{total}");
+        let p = parse("Long run 18km a v tom 3x12min (2km) tempově (@6:00)").unwrap();
+        assert_eq!(p.workout.lines()[1..3], ["3×", "  úsek 12 min @6:00"]);
+    }
+
+    #[test]
     fn kopce_tempo_pauzy() {
         assert_eq!(
             lines("R3-4km, prot., ABC do kopce, kopce: 10x200m s mkl, V1-2km"),
@@ -969,7 +1012,8 @@ mod tests {
             "Rege běh 6-8km / cyklistika / volno",
             "Birell GP 10km",
             "VOLNO",
-            "Long run 20km a v tom 4x10min lehce tempově (@6:00-5:50)",
+            "Fartlek 8km a v tom 6x2min tempo (@5:30)",
+            "Long run 5km a v tom 4x10min tempově (@6:00)",
             "Test Laktátového prahu 7:30 h",
             "R2km, intervaly: 8x800m (@T10) s p-2min, V2km",
         ] {
