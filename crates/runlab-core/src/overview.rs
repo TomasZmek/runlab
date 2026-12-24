@@ -28,6 +28,34 @@ pub struct Overview {
     pub next_race: Option<Race>,
     pub recent: Vec<Activity>,
     pub cards: Vec<Card>,
+    pub watch: Watch,
+}
+
+/// Kolik dní dopředu přehled hlídá tréninky do hodinek (od zítřka, jako odesílání v modulu Garmin).
+pub const WATCH_DAYS: i64 = 13;
+
+/// Tréninky do hodinek na příští dny (#137): souhrn a co potřebuje pozornost.
+#[derive(Serialize, Debug, Default, PartialEq)]
+pub struct Watch {
+    pub from: String,
+    pub to: String,
+    /// Běžecké položky plánu v období.
+    pub runs: usize,
+    /// Odeslané do hodinek.
+    pub sent: usize,
+    /// Nasucho: runlab ukázal, co by poslal, ale nezapsal.
+    pub pending: usize,
+    pub issues: Vec<WatchIssue>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct WatchIssue {
+    pub date: String,
+    pub plan_id: String,
+    pub text: String,
+    /// `review` (převod nerozumí zápisu) | `failed` (odeslání selhalo)
+    pub kind: &'static str,
+    pub reason: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -259,8 +287,34 @@ pub fn build(rt: &Runtime, today: NaiveDate) -> Result<Overview> {
     };
 
     let recent = if has { recent(rt, &acts, 6)? } else { vec![] };
+    let (wf, wt) = (today + Duration::days(1), today + Duration::days(WATCH_DAYS));
+    let watch = build_watch(&calendar::load_plans(rt, &wf.to_string(), &wt.to_string())?, &crate::calendar_api::load_workouts(rt)?, wf, wt);
 
-    Ok(Overview { today: today.to_string(), week, volume, health, next_race, recent, cards: rt.cards() })
+    Ok(Overview { today: today.to_string(), week, volume, health, next_race, recent, cards: rt.cards(), watch })
+}
+
+/// Souhrn tréninků do hodinek: běžecké položky plánu (naplánované nebo upravené) a stav jejich převodu a odeslání.
+pub fn build_watch(plans: &[Plan], workouts: &HashMap<String, crate::calendar_api::WorkoutPreview>, from: NaiveDate, to: NaiveDate) -> Watch {
+    let mut w = Watch { from: from.to_string(), to: to.to_string(), ..Default::default() };
+    let mut plans: Vec<&Plan> =
+        plans.iter().filter(|p| calendar::plan_kind(&p.text) == "running" && (p.status == "planned" || p.status == "modified")).collect();
+    plans.sort_by(|a, b| a.date.cmp(&b.date));
+    for p in plans {
+        w.runs += 1;
+        let Some(wo) = workouts.get(&p.id) else { continue };
+        let issue = |kind, reason: Option<String>| WatchIssue { date: p.date.clone(), plan_id: p.id.clone(), text: p.text.clone(), kind, reason };
+        if wo.status == "review" {
+            w.issues.push(issue("review", wo.reason.clone()));
+            continue;
+        }
+        match wo.push.as_ref().map(|s| s.state.as_str()) {
+            Some("sent") => w.sent += 1,
+            Some("pending") => w.pending += 1,
+            Some("failed") => w.issues.push(issue("failed", wo.push.as_ref().and_then(|s| s.note.clone()))),
+            _ => {}
+        }
+    }
+    w
 }
 
 fn recent(rt: &Runtime, acts: &DataFrame, n: u32) -> Result<Vec<Activity>> {
@@ -321,6 +375,49 @@ mod tests {
         assert_eq!(m.avg7, Some(60.0));
         assert!((m.avg28.unwrap() - 52.5).abs() < 1e-9);
         assert_eq!(metric(&BTreeMap::new(), d("2026-03-28")), Metric::default());
+    }
+
+    #[test]
+    fn hodinky_ke_kontrole() {
+        use crate::calendar_api::{PushState, WorkoutPreview};
+        let plan = |id: &str, date: &str, text: &str, status: &str| Plan {
+            id: id.into(),
+            date: date.into(),
+            text: text.into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        let wo = |status: &str, reason: Option<&str>, push: Option<(&str, Option<&str>)>| WorkoutPreview {
+            name: "x".into(),
+            status: status.into(),
+            reason: reason.map(Into::into),
+            lines: vec![],
+            km: None,
+            push: push.map(|(s, n)| PushState { state: s.into(), note: n.map(Into::into), at: None }),
+        };
+        let plans = [
+            plan("p4", "2026-03-05", "Závod 10 km", "planned"),
+            plan("p1", "2026-03-02", "Volný běh 10km", "planned"),
+            plan("p2", "2026-03-03", "Intervaly 6x1km", "modified"),
+            plan("p3", "2026-03-04", "Volný běh 8km", "planned"),
+            plan("p5", "2026-03-06", "Volno", "planned"),
+            plan("p6", "2026-03-07", "Volný běh 5km", "skipped"),
+            plan("p7", "2026-03-08", "Klus 6km", "planned"),
+        ];
+        let workouts: HashMap<String, WorkoutPreview> = [
+            ("p1", wo("ok", None, Some(("sent", None)))),
+            ("p2", wo("ok", None, Some(("pending", Some("nasucho: vytvořit"))))),
+            ("p3", wo("ok", None, Some(("failed", Some("garmin POST /workouts: 500"))))),
+            ("p4", wo("review", Some("závod"), None)),
+            ("p6", wo("ok", None, Some(("sent", None)))),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let w = build_watch(&plans, &workouts, d("2026-03-02"), d("2026-03-14"));
+        assert_eq!((w.runs, w.sent, w.pending), (5, 1, 1), "volno a vynechaný se nepočítají, p7 bez převodu ano");
+        assert_eq!(w.issues.iter().map(|i| (i.plan_id.as_str(), i.kind)).collect::<Vec<_>>(), [("p3", "failed"), ("p4", "review")]);
+        assert_eq!(w.issues[1].reason.as_deref(), Some("závod"));
     }
 
     #[test]

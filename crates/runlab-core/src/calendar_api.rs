@@ -101,7 +101,7 @@ pub struct PushState {
 }
 
 /// Tréninky k položkám plánu podle `plan_entry_id`.
-fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPreview>> {
+pub(crate) fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPreview>> {
     let Some(df) = rt.store.read(&WORKOUTS)? else { return Ok(HashMap::new()) };
     let mut pushed: HashMap<String, PushState> = HashMap::new();
     if let Some(ws) = rt.store.read(&WORKOUT_STATUS)? {
