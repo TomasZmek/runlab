@@ -1,6 +1,7 @@
 <script lang="ts">
   import { post, del } from '../lib/api';
-  import type { CalPlan } from '../lib/types';
+  import type { CalPlan, EasyPace } from '../lib/types';
+  import { duration, paceSec } from '../lib/format';
 
   // `plan` = úprava existující položky, jinak nová na den `date`
   let {
@@ -8,8 +9,9 @@
     plan = null,
     date = '',
     statuses,
+    easy = null,
     onsaved,
-  }: { open?: boolean; plan?: CalPlan | null; date?: string; statuses: [string, string][]; onsaved: () => void } = $props();
+  }: { open?: boolean; plan?: CalPlan | null; date?: string; statuses: [string, string][]; easy?: EasyPace | null; onsaved: () => void } = $props();
 
   let dlg: HTMLDialogElement;
   let f = $state({ date: '', text: '', status: 'planned', rpe: '', feeling: '' });
@@ -90,7 +92,10 @@
     {#if plan?.workout}
       <section class="wo" aria-label="Trénink do hodinek">
         {#if plan.workout.status === 'ok'}
-          <h3>{plan.workout.name}{#if plan.workout.km}<span class="muted">&nbsp;· cca {plan.workout.km.toLocaleString('cs-CZ')} km</span>{/if}</h3>
+          <h3>
+            {plan.workout.name}{#if plan.workout.km}<span class="muted">&nbsp;· cca {plan.workout.km.toLocaleString('cs-CZ')} km</span>{/if}{#if plan.workout.min}<span class="muted">&nbsp;· cca {duration(plan.workout.min * 60)}</span>{/if}
+          </h3>
+          {#if easy}<p class="muted small">Odhad s volným tempem {paceSec(easy.sec_per_km)}/km ({easy.source}).</p>{/if}
           {#if ps}
             <p class={['push', ps.state]}>
               {#if ps.state === 'sent'}✓ V hodinkách (odesláno {fmtAt(ps.at)})

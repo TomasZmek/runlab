@@ -110,6 +110,23 @@ impl Step {
             End::Lap => 0.0,
         }
     }
+
+    /// Odhad trvání v sekundách (kroky na vzdálenost podle tempa, jinak podle `easy` s/km; Lap = 0).
+    pub fn est_seconds(&self, easy: f64) -> f64 {
+        match self.end {
+            End::Iterations => self.repeats.unwrap_or(0) as f64 * self.steps.iter().map(|s| s.est_seconds(easy)).sum::<f64>(),
+            End::Time => self.seconds.unwrap_or(0.0),
+            End::Distance => {
+                let p = match (self.pace_fast, self.pace_slow) {
+                    (Some(a), Some(b)) => (a + b) as f64 / 2.0,
+                    (Some(a), None) | (None, Some(a)) => a as f64,
+                    _ => easy,
+                };
+                self.meters.unwrap_or(0.0) * p / 1000.0
+            }
+            End::Lap => 0.0,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -197,14 +214,24 @@ impl Workout {
 
     /// Odhad naběhané vzdálenosti (časové kroky bez tempa po 6:00/km, pauzy se nepočítají).
     pub fn est_meters(&self) -> f64 {
-        fn run(s: &Step) -> f64 {
+        self.est_meters_at(360.0)
+    }
+
+    /// Odhad naběhané vzdálenosti s volným tempem `easy` s/km (#33); pauzy se nepočítají.
+    pub fn est_meters_at(&self, easy: f64) -> f64 {
+        fn run(s: &Step, easy: f64) -> f64 {
             match s.kind {
                 Kind::Rest => 0.0,
-                Kind::Repeat => s.repeats.unwrap_or(0) as f64 * s.steps.iter().map(run).sum::<f64>(),
-                _ => s.est_meters(360.0),
+                Kind::Repeat => s.repeats.unwrap_or(0) as f64 * s.steps.iter().map(|x| run(x, easy)).sum::<f64>(),
+                _ => s.est_meters(easy),
             }
         }
-        self.steps.iter().map(run).sum()
+        self.steps.iter().map(|s| run(s, easy)).sum()
+    }
+
+    /// Odhad trvání v sekundách s volným tempem `easy` s/km (#33), včetně pauz.
+    pub fn est_seconds(&self, easy: f64) -> f64 {
+        self.steps.iter().map(|s| s.est_seconds(easy)).sum()
     }
 }
 
@@ -232,6 +259,9 @@ mod tests {
         let back: Workout = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(back, w);
         assert_eq!(w.est_meters(), 2000.0 + 6000.0 + 1500.0, "pauzy se nepočítají");
+        assert_eq!(w.est_seconds(300.0), 600.0 + 6.0 * (345.0 + 120.0) + 607.5, "rozklus volným tempem, úseky tempem úseku, pauzy v čase");
+        let free = Workout { name: "Volný běh 60 min".into(), steps: vec![Step::time(Kind::Other, 3600.0)] };
+        assert_eq!((free.est_meters_at(400.0), free.est_seconds(400.0)), (9000.0, 3600.0));
         // jednotlivý krok počítá i pauzu jako klus (doplnění fartleku stejně jako v n8n)
         assert_eq!(w.steps[2].est_meters(360.0), 6.0 * (1000.0 + 120.0 * 1000.0 / 360.0));
         assert_eq!(Step::time(Kind::Interval, 300.0).pace(300, 300, None).est_meters(360.0), 1000.0);
