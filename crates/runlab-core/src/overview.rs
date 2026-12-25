@@ -288,7 +288,7 @@ pub fn build(rt: &Runtime, today: NaiveDate) -> Result<Overview> {
 
     let recent = if has { recent(rt, &acts, 6)? } else { vec![] };
     let (wf, wt) = (today + Duration::days(1), today + Duration::days(WATCH_DAYS));
-    let watch = build_watch(&calendar::load_plans(rt, &wf.to_string(), &wt.to_string())?, &crate::calendar_api::load_workouts(rt)?, wf, wt);
+    let watch = build_watch(&calendar::load_plans(rt, &wf.to_string(), &wt.to_string())?, &crate::calendar_api::load_workouts(rt, crate::easy_pace::estimate(rt, today).sec_per_km)?, wf, wt);
 
     Ok(Overview { today: today.to_string(), week, volume, health, next_race, recent, cards: rt.cards(), watch })
 }
@@ -393,6 +393,7 @@ mod tests {
             reason: reason.map(Into::into),
             lines: vec![],
             km: None,
+            min: None,
             push: push.map(|(s, n)| PushState { state: s.into(), note: n.map(Into::into), at: None }),
         };
         let plans = [

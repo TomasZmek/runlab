@@ -38,5 +38,5 @@ Převod plánu na trénink a zápis do hodinek dělá runlab sám přes vlastní
 
 ## Později / k rozhodnutí
 - Editor kroků tréninku a LLM jako záloha pro zápisy, kterým parser nerozumí (#30).
-- Odhad délky volného běhu.
+- ✅ Odhad délky a času volného běhu z tempa lehkých běhů (#33): km a minuty u tréninku, plánované km za týden v kalendáři.
 - CI: `cargo test` a `clippy` na každý push.

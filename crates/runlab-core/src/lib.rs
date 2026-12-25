@@ -7,6 +7,7 @@ pub mod calendar;
 pub mod admin_api;
 pub mod calendar_api;
 pub mod detail;
+pub mod easy_pace;
 pub mod auth;
 pub mod health;
 pub mod ingest;
