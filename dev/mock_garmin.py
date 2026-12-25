@@ -133,15 +133,24 @@ async def reschedule(sid: int, request: Request):
 def push_workout(wid: int):
     return {}
 @app.get("/wellness/hrv")
-def hrv(day: str): return {"hrvSummary": {"lastNightAvg": random.randint(45, 75)}}
+def hrv(day: str): return {"hrvSummary": {"calendarDate": day, "lastNightAvg": random.randint(45, 75), "status": "BALANCED"}}
 @app.get("/wellness/rhr")
-def rhr(day: str): return {"allMetrics": {"metricsMap": {"WELLNESS_RESTING_HEART_RATE": [{"value": random.randint(46, 54)}]}}}
+def rhr(day: str): return {"allMetrics": {"metricsMap": {"WELLNESS_RESTING_HEART_RATE": [{"calendarDate": day, "value": random.randint(46, 54)}]}}}
 @app.get("/wellness/sleep")
 def sleep(day: str): return {"dailySleepDTO": {"sleepTimeSeconds": random.randint(22000, 30000), "sleepScores": {"overall": {"value": random.randint(60, 90)}}}}
 @app.get("/wellness/readiness")
-def ready(day: str): return [{"score": random.randint(30, 95)}]
+def ready(day: str):
+    # Garmin vrací víc záznamů za den; runlab bere ranní (AFTER_WAKEUP_RESET)
+    return [{"calendarDate": day, "timestamp": f"{day}T14:00:00.0", "score": random.randint(30, 95),
+             "level": "MODERATE", "inputContext": "UPDATE_REALTIME_VARIABLES"},
+            {"calendarDate": day, "timestamp": f"{day}T05:45:00.0", "score": random.randint(30, 95),
+             "level": "HIGH", "inputContext": "AFTER_WAKEUP_RESET"}]
 @app.get("/wellness/body-battery")
-def bb(start: str, end: str | None = None): return [{"bodyBatteryValuesArray": [[1, random.randint(5, 25)], [2, random.randint(70, 100)]]}]
+def bb(start: str, end: str | None = None):
+    return [{"date": start, "bodyBatteryValuesArray": [[1, random.randint(5, 25)], [2, random.randint(70, 100)]],
+             "bodyBatteryValueDescriptorDTOList": [
+                 {"bodyBatteryValueDescriptorIndex": 0, "bodyBatteryValueDescriptorKey": "timestamp"},
+                 {"bodyBatteryValueDescriptorIndex": 1, "bodyBatteryValueDescriptorKey": "bodyBatteryLevel"}]}]
 
 
 @app.get("/activities/{aid}/splits")
