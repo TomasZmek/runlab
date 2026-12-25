@@ -666,8 +666,24 @@ mod tests {
             .route("/wellness/hrv", get(|| async { Json(json!({"data": {"hrvSummary": {"lastNightAvg": 50.0}}})) }))
             .route("/wellness/rhr", get(|| async { Json(json!({"data": null})) }))
             .route("/wellness/sleep", get(|| async { Json(json!({"data": {"dailySleepDTO": {"sleepTimeSeconds": 27000.0}}})) }))
-            .route("/wellness/readiness", get(|| async { Json(json!({"data": [{"score": 70.0}]})) }))
-            .route("/wellness/body-battery", get(|| async { Json(json!({"data": [{"bodyBatteryValuesArray": [[0, 20.0], [1, 80.0]]}]})) }));
+            .route(
+                "/wellness/readiness",
+                get(|| async {
+                    Json(json!({"data": [
+                        {"timestamp": "2026-01-05T14:00:00.0", "score": 40, "inputContext": "UPDATE_REALTIME_VARIABLES"},
+                        {"timestamp": "2026-01-05T05:30:00.0", "score": 70, "inputContext": "AFTER_WAKEUP_RESET"}
+                    ]}))
+                }),
+            )
+            .route(
+                "/wellness/body-battery",
+                get(|| async {
+                    Json(json!({"data": [{"bodyBatteryValuesArray": [[0, 20], [1, 80]], "bodyBatteryValueDescriptorDTOList": [
+                        {"bodyBatteryValueDescriptorIndex": 0, "bodyBatteryValueDescriptorKey": "timestamp"},
+                        {"bodyBatteryValueDescriptorIndex": 1, "bodyBatteryValueDescriptorKey": "bodyBatteryLevel"}
+                    ]}]}))
+                }),
+            );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -748,6 +764,9 @@ mod tests {
         assert!(hrv.iter().all(|v| *v == Some(50.0)));
         let rhr = runlab_core::web::col_f64(&h, "rhr");
         assert!(rhr.iter().all(Option::is_none), "chybějící hodnota zůstane null");
+        assert!(runlab_core::web::col_f64(&h, "readiness").iter().all(|v| *v == Some(70.0)), "ranní připravenost");
+        assert!(runlab_core::web::col_f64(&h, "bb_max").iter().all(|v| *v == Some(80.0)));
+        assert!(runlab_core::web::col_f64(&h, "bb_min").iter().all(|v| *v == Some(20.0)));
 
         // detaily: kola a časová řada k nedávným aktivitám, podruhé už nic
         let r = jobs::run_job(&rt, SOURCE, "detaily").await;
