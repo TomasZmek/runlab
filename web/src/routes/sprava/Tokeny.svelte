@@ -160,6 +160,7 @@
     flex-wrap: wrap;
   }
   fieldset {
+    min-width: 0;
     border: 0;
     padding: 0;
     margin: 12px 0 0;

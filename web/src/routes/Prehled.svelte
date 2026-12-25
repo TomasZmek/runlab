@@ -588,6 +588,46 @@
     color: var(--ok);
   }
   @media (max-width: 600px) {
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      width: 100%;
+    }
+    .hs-value {
+      font-size: 18px;
+    }
+    .kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .kpi {
+      padding: 14px 16px;
+      gap: 4px;
+    }
+    .k-value {
+      font-size: 24px;
+    }
+    .week {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+    .day {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 4.2em minmax(0, 1fr) auto;
+      align-items: baseline;
+      gap: 2px 10px;
+      padding: 10px 12px;
+    }
+    .day .d-plan {
+      grid-column: 2;
+    }
+    .d-result {
+      grid-column: 3;
+      grid-row: 1;
+      margin-top: 0;
+    }
     .act {
       gap: 8px 14px;
     }
