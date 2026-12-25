@@ -78,6 +78,21 @@ def calendar(start: str, end: str):
     return fake + own
 
 
+@app.get("/events")
+def events(start: str, end: str):
+    # vymyšlené závody v kalendáři Garminu (tvar podle /calendar-service/events)
+    today = date.today()
+    out = [
+        {"id": 31001, "eventName": "Vymyšlený půlmaraton", "date": str(today + timedelta(days=60)), "eventType": "running",
+         "race": True, "location": "Praha",
+         "completionTarget": {"value": 21.0975, "unit": "kilometer", "unitType": "distance"},
+         "eventCustomization": {"customGoal": {"value": 6300.0, "unit": "second", "unitType": "time"}, "isPrimaryEvent": True}},
+        {"id": 31002, "eventName": "Vymyšlená desítka", "date": str(today + timedelta(days=20)), "eventType": "running",
+         "race": True, "completionTarget": {"value": 10000, "unit": "meter", "unitType": "distance"}},
+    ]
+    return [e for e in out if start <= e["date"] <= end]
+
+
 @app.get("/devices")
 def devices():
     return [{"deviceId": 4242, "productDisplayName": "Vymyšlené hodinky", "primaryActivityTrackerIndicator": True}]

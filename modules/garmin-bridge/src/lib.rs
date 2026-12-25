@@ -13,7 +13,7 @@ use runlab_core::{
     jobs::{self, BoxFuture, Event, JobOutcome, JobSpec},
     module::{Capability, ConfigField, Manifest, Module, ModuleConfig},
     runtime::Runtime,
-    schema::{ACTIVITIES, ACTIVITY_LAPS, DEFAULT_ATHLETE, HEALTH_DAILY, PROFILE, WORKOUT_STATUS},
+    schema::{ACTIVITIES, ACTIVITY_LAPS, DEFAULT_ATHLETE, HEALTH_DAILY, PROFILE, RACES, WORKOUT_STATUS},
     web::{col_f64, col_str},
 };
 use std::{
@@ -159,6 +159,50 @@ async fn sync_predictions(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
     )?;
     rt.store.upsert(&PROFILE, df)?;
     Ok(JobOutcome { records: n as i64, message: format!("změněné predikce: {n} (k {day})") })
+}
+
+/// Závody z kalendáře Garminu (#144): rok zpět a rok dopředu, jediný zdroj závodů, na které se člověk připravuje.
+/// Závody, které z Garminu zmizely, se v tomto období smažou.
+async fn sync_races(rt: Arc<Runtime>, sc: Garmin) -> Result<JobOutcome> {
+    use polars::prelude::*;
+    let today = Local::now().date_naive();
+    let (from, mid, to) = (today - Duration::days(365), today, today + Duration::days(365));
+    let mut events = client::race_events(&sc.get(&format!("/events?start={from}&end={mid}")).await?);
+    events.extend(client::race_events(&sc.get(&format!("/events?start={}&end={to}", mid + Duration::days(1))).await?));
+    let mut seen = std::collections::HashSet::new();
+    events.retain(|e| seen.insert(e.id.clone()));
+    let n = events.len();
+    let note = |e: &client::RaceEvent| {
+        let mut parts = vec![];
+        if e.primary {
+            parts.push("hlavní závod v Garminu".to_string());
+        }
+        if let Some(l) = &e.location {
+            parts.push(l.clone());
+        }
+        parts.join(", ")
+    };
+    let df = df!(
+        "id" => events.iter().map(|e| runlab_core::schema::record_id(SOURCE, &e.id)).collect::<Vec<_>>(),
+        "athlete_id" => vec![DEFAULT_ATHLETE; n],
+        "source" => vec![SOURCE; n],
+        "external_id" => events.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+        "date" => events.iter().map(|e| e.date.clone()).collect::<Vec<_>>(),
+        "name" => events.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+        "distance_m" => events.iter().map(|e| e.distance_m).collect::<Vec<_>>(),
+        "goal_time_s" => events.iter().map(|e| e.goal_time_s).collect::<Vec<_>>(),
+        "note" => events.iter().map(note).collect::<Vec<_>>(),
+    )?;
+    let window = col("source").eq(lit(SOURCE)).and(col("date").gt_eq(lit(from.to_string()))).and(col("date").lt_eq(lit(to.to_string())));
+    rt.store.replace(&RACES, window, df)?;
+    let next = events.iter().filter(|e| e.date >= today.to_string()).min_by(|a, b| a.date.cmp(&b.date));
+    Ok(JobOutcome {
+        records: n as i64,
+        message: match next {
+            Some(e) => format!("{n} závodů, nejbližší {} {}", e.date, e.name),
+            None => format!("{n} závodů, žádný nadcházející"),
+        },
+    })
 }
 
 /// Kolik dní dopředu se tréninky posílají (od zítřka; dnešní se už nemění).
@@ -487,6 +531,7 @@ impl Module for GarminBridge {
     fn jobs(&self) -> Vec<JobSpec> {
         let (http, http2, http3, http4, http5, http6, http7, pause) =
             (self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.http.clone(), self.pause);
+        let http8 = self.http.clone();
         let fails = self.fails.clone();
         vec![
             JobSpec::new("aktivity", "Aktivity z Garminu", INTERVAL, move |rt| {
@@ -512,6 +557,10 @@ impl Module for GarminBridge {
             JobSpec::new("kalendar", "Tréninky v kalendáři Garminu", INTERVAL, move |rt| {
                 let sc = client(&http5, &rt.config(SOURCE));
                 sync_calendar(rt, sc)
+            }),
+            JobSpec::new("zavody", "Závody z kalendáře Garminu", INTERVAL * 4, move |rt| {
+                let sc = client(&http8, &rt.config(SOURCE));
+                sync_races(rt, sc)
             }),
             JobSpec::new("hodinky", "Tréninky z plánu do hodinek", INTERVAL, move |rt| {
                 let cfg = rt.config(SOURCE);
@@ -929,6 +978,56 @@ mod tests {
         assert_eq!(cal.lock().unwrap().len(), 1);
         assert_eq!(sync_push(rt.clone(), sc(), "vypnuto".into(), None).await.unwrap().records, 0);
         assert!(sync_push(rt.clone(), sc(), "cokoli".into(), None).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zavody_z_garminu() {
+        let v = json!([
+            {"id": 1, "eventName": "Půlmaraton", "date": "2027-04-04", "race": true, "location": "Praha",
+             "completionTarget": {"value": 21.0975, "unit": "kilometer", "unitType": "distance"},
+             "eventCustomization": {"customGoal": {"value": 6300.0, "unit": "second", "unitType": "time"}, "isPrimaryEvent": true}},
+            {"id": 2, "eventName": "Cíl: 1000 km", "date": "2027-12-31", "race": false},
+            {"id": "3", "title": "Míle", "date": "2027-06-01T09:00:00", "completionTarget": {"value": 1, "unit": "mile"}},
+            {"eventName": "bez id", "date": "2027-06-02"},
+            {"id": 5, "eventName": "Divné datum", "date": "brzy"}
+        ]);
+        let e = client::race_events(&v);
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].distance_m, e[0].goal_time_s, e[0].primary, e[0].location.as_deref()), (Some(21097.5), Some(6300.0), true, Some("Praha")));
+        assert_eq!((e[1].id.as_str(), e[1].date.as_str(), e[1].name.as_str(), e[1].distance_m), ("3", "2027-06-01", "Míle", Some(1609.344)));
+    }
+
+    #[tokio::test]
+    async fn zavody_job() {
+        use axum::routing::get;
+        let app = Router::new().route(
+            "/events",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let start = NaiveDate::parse_from_str(&q["start"], "%Y-%m-%d").unwrap();
+                let today = Local::now().date_naive();
+                let d = if start > today { today + Duration::days(30) } else { today - Duration::days(30) };
+                Json(json!({"data": [{"id": if start > today { 2 } else { 1 }, "eventName": "Syntetický závod", "date": d.to_string(),
+                    "completionTarget": {"value": 10, "unit": "kilometer"}}]}))
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let dir = tmp("zavody");
+        let rt = runtime(&dir, format!("http://{addr}"), KEY);
+        // starý závod z Garminu, který už v Garminu není, zmizí; ruční zůstane
+        let old = df!("id" => ["garmin-bridge:9", "manual:m"], "athlete_id" => [1i64; 2], "source" => [SOURCE, "manual"],
+            "date" => [(Local::now().date_naive() + Duration::days(5)).to_string(), "2027-01-01".to_string()], "name" => ["Zrušený", "Ruční"]).unwrap();
+        rt.store.upsert(&RACES, old).unwrap();
+        let o = sync_races(rt.clone(), client(&reqwest::Client::new(), &rt.config(SOURCE))).await.unwrap();
+        assert_eq!(o.records, 2, "{}", o.message);
+        assert!(o.message.contains("nejbližší"), "{}", o.message);
+        let r = rt.store.read(&RACES).unwrap().unwrap();
+        let mut names = col_str(&r, "name");
+        names.sort();
+        assert_eq!(names, ["Ruční", "Syntetický závod", "Syntetický závod"]);
+        assert_eq!(col_f64(&r, "distance_m").iter().flatten().copied().collect::<Vec<_>>(), [10000.0, 10000.0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

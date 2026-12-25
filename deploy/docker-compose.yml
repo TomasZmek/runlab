@@ -58,6 +58,7 @@ services:
       # tréninky z plánu do hodinek: vypnuto / nasucho (jen ukáže, co by poslal) / zapisovat
       GARMIN_PUSH: ${GARMIN_PUSH:-nasucho}
       GARMIN_DEVICE_ID: ${GARMIN_DEVICE_ID:-}
+      SHEET_RACES: ${SHEET_RACES:-ne}
       TZ: ${TZ:-Europe/Prague}
     volumes:
       - ${RUNLAB_DATA_DIR:?nastav RUNLAB_DATA_DIR (složka pro data runlabu)}:/data

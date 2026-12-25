@@ -178,6 +178,9 @@ def handler_for(bridge, key):
                     result = bridge.call('get_workout_by_id', int(path.rsplit('/', 1)[1]))
                 elif path == '/calendar':
                     result = bridge.call('get_scheduled_workouts_by_period', *date_range(query, 90, 'kalendare'))
+                elif path == '/events':
+                    # zavody a cile z kalendare Garminu (runlab, #144)
+                    result = bridge.call('get_calendar_events', *date_range(query, 366, 'udalosti'))
                 elif path.startswith('/wellness/') and path[10:] in WELLNESS_DAY:
                     result = bridge.call(WELLNESS_DAY[path[10:]], single_day(query))
                 elif path == '/wellness/body-battery':

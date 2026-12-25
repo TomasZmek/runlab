@@ -123,6 +123,12 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.last()[:2], ('get_activities_by_date', ('2026-01-01', '2026-02-28')))
         self.assertEqual(self.req('GET', '/activities/by-date?start=2024-01-01&end=2026-01-01')[0], 400)
 
+    def test_events(self):
+        self.req('GET', '/events?start=2026-12-25&end=2027-12-25')
+        self.assertEqual(self.last()[:2], ('get_calendar_events', ('2026-12-25', '2027-12-25')))
+        self.assertEqual(self.req('GET', '/events?start=2026-01-01&end=2027-06-01')[0], 400)
+        self.assertEqual(self.req('GET', '/events')[0], 400)
+
     def test_splits(self):
         self.req('GET', '/activities/7/splits')
         self.assertEqual(self.last()[:2], ('get_activity_splits', (7,)))
