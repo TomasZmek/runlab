@@ -23,7 +23,7 @@
   const dist = (m: number | null) => (m == null ? '–' : num(m / 1000, Math.abs(m / 1000 - Math.round(m / 1000)) < 0.05 ? 0 : 1) + ' km');
   const pace = (r: Race) => (r.goal_s && r.distance_m ? clock(r.goal_s / (r.distance_m / 1000)) + ' /km' : '');
   const longDate = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('cs-CZ', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
-  const src = (s: string) => (s === 'sheet' ? 'z tabulky' : s === 'manual' ? 'ručně' : s);
+  const src = (s: string) => (s === 'sheet' ? 'z tabulky' : s === 'manual' ? 'ručně' : s === 'garmin-bridge' ? 'z Garminu' : s);
 
   const empty = { date: '', name: '', distance_km: '', goal_time: '', note: '' };
   let f = $state({ ...empty });
@@ -57,7 +57,7 @@
 <header class="head">
   <div>
     <h1>Závody</h1>
-    <p class="muted">Nadcházející a proběhlé závody. Z tabulky trenérky chodí z listu Poznámky, další jde zapsat tady.</p>
+    <p class="muted">Nadcházející a proběhlé závody. Berou se z kalendáře Garmin Connect, další jde zapsat tady. Jeden den = jeden závod.</p>
   </div>
   {#if prep}<a class="btn" href="/app/m/race-prep" onclick={link}>Příprava na závody</a>{/if}
 </header>
@@ -113,7 +113,7 @@
         <button class="btn btn-primary" disabled={saving}>Zapsat</button>
       </form>
       {#if formError}<p class="err" role="alert">{formError}</p>{/if}
-      <p class="muted small">Závody z tabulky trenérky se mění jen v tabulce.</p>
+      <p class="muted small">Závody z Garminu (a z tabulky) se mění jen tam. Na den, kde už závod je, runlab druhý nepřidá.</p>
     </section>
   {/if}
 

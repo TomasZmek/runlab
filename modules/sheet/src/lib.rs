@@ -24,7 +24,7 @@ use polars::prelude::*;
 use runlab_core::{
     audit::audit,
     jobs::Event,
-    module::{Capability, Manifest, Module, NavEntry},
+    module::{Capability, ConfigField, Manifest, Module, NavEntry},
     runtime::Runtime,
     schema::{record_id, Table, CALENDAR_BLOCKS, DEFAULT_ATHLETE, EXPENSES, PLAN_ENTRIES, PROFILE, RACES},
     web::{col_f64, col_str},
@@ -44,7 +44,14 @@ static MANIFEST: Manifest = Manifest {
     description: "Plán, tempa z dotazníku, závody, blokace a platby z Google tabulky. Data posílá n8n na /m/sheet/import (token sheet:write).",
     version: 1,
     capabilities: &[Capability::PlanSource],
-    config: &[],
+    config: &[ConfigField {
+        key: "races",
+        label: "Závody z listu Poznámky (ano / ne; závody se jinak berou z Garmin Connect)",
+        env: "SHEET_RACES",
+        secret: false,
+        required: false,
+        default: Some("ne"),
+    }],
     permissions: &["sheet:read", "sheet:write"],
     nav: &[NavEntry { label: "Tabulka", path: "" }],
     default_enabled: true,
@@ -331,6 +338,9 @@ pub fn import(rt: &Runtime, sheets: Vec<(String, Grid)>, today: NaiveDate) -> Re
     }
     if let Some(n) = notes {
         let (races, blocks) = notes_dfs(&n)?;
+        // závody jen na přání (#144): jediný zdroj jsou jinak závody v Garmin Connect
+        let want = rt.config(ID).get("races").is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "ano" | "a" | "yes" | "true" | "1"));
+        let races = if want { races } else { races.clear() };
         rep.races = races.height();
         rep.blocks = blocks.height();
         rep.removed += sync(rt, &RACES, races, |_| false)?;
@@ -446,6 +456,7 @@ mod tests {
     #[test]
     fn cely_import() {
         let (rt, dir) = rt("import");
+        rt.set_config(ID, &[("races".to_string(), "ano".to_string())].into()).unwrap();
         let today = d(2026, 12, 22);
         let v = json!({"valueRanges": [
             {"range": "'Tréninkový plán 2027'!A1:I20", "values": [
@@ -496,6 +507,20 @@ mod tests {
         ids.sort();
         assert_eq!(ids, vec!["manual:x", "sheet:2026-12-28"]);
         assert_eq!(rt.store.read(&EXPENSES).unwrap().unwrap().height(), 1, "platby nepřišly = beze změny");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zavody_jen_na_prani() {
+        let (rt, dir) = rt("zavody");
+        let v = json!({"sheets": [{"name": "Poznámky", "values": [["Půlmaraton Test", "18.4.2027", "čas: 1:52:00"], ["Dovolená", "1.-7.8.2027", ""]]}]});
+        rt.set_config(ID, &[("races".to_string(), "ano".to_string())].into()).unwrap();
+        assert_eq!(import(&rt, body(v.clone()), d(2026, 12, 22)).unwrap().races, 1);
+        // výchozí stav: závody se berou z Garminu, dřív importované z tabulky zmizí, blokace zůstávají
+        rt.set_config(ID, &[("races".to_string(), "ne".to_string())].into()).unwrap();
+        let rep = import(&rt, body(v), d(2026, 12, 22)).unwrap();
+        assert_eq!((rep.races, rep.blocks, rep.removed), (0, 1, 1));
+        assert_eq!(rt.store.read(&RACES).unwrap().unwrap().height(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

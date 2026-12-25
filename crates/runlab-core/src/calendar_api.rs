@@ -549,7 +549,7 @@ pub struct Races {
 /// Závody rozdělené na nadcházející (od nejbližšího) a proběhlé (od posledního).
 pub fn races_list(rt: &Runtime, today: NaiveDate) -> Result<Races> {
     let mut all = vec![];
-    if let Some(df) = rt.store.read(&RACES)? {
+    if let Some(df) = crate::calendar::races(rt)? {
         let (id, date, name, note, src) = (col_str(&df, "id"), col_str(&df, "date"), col_str(&df, "name"), col_str(&df, "note"), col_str(&df, "source"));
         let (dist, goal) = (col_f64(&df, "distance_m"), col_f64(&df, "goal_time_s"));
         for i in 0..df.height() {
@@ -584,6 +584,10 @@ async fn race_create(State(rt): State<Arc<Runtime>>, Json(v): Json<Value>) -> Re
     let f = fields(&v);
     match race_row(&f).and_then(|row| {
         let id = col_str(&row, "id").into_iter().next().unwrap_or_default();
+        let date = col_str(&row, "date").into_iter().next().unwrap_or_default();
+        if let Some((name, src)) = race_on(&rt, &date)? {
+            anyhow::bail!("Na {date} už je závod „{name}“ ({}). Druhý závod ve stejný den runlab nepřidá.", source_label(&rt, &src));
+        }
         rt.store.upsert(&RACES, row).map(|_| id)
     }) {
         Ok(id) => {
@@ -592,6 +596,20 @@ async fn race_create(State(rt): State<Arc<Runtime>>, Json(v): Json<Value>) -> Re
         }
         Err(e) => bad(e),
     }
+}
+
+/// Závod v daný den z kteréhokoli zdroje (název, zdroj).
+fn race_on(rt: &Runtime, date: &str) -> Result<Option<(String, String)>> {
+    let Some(df) = rt.store.read(&RACES)? else { return Ok(None) };
+    let (d, n, s) = (col_str(&df, "date"), col_str(&df, "name"), col_str(&df, "source"));
+    Ok((0..df.height()).find(|i| d[*i].get(..10) == Some(date)).map(|i| (n[i].clone(), s[i].clone())))
+}
+
+fn source_label(rt: &Runtime, src: &str) -> String {
+    if src == SOURCE_MANUAL {
+        return "zapsaný ručně".into();
+    }
+    rt.modules().iter().map(|m| m.manifest()).find(|m| m.id == src).map(|m| format!("zdroj {}", m.name)).unwrap_or_else(|| format!("zdroj {src}"))
 }
 
 async fn race_delete(State(rt): State<Arc<Runtime>>, UrlPath(id): UrlPath<String>) -> Response {
@@ -632,6 +650,26 @@ mod tests {
         assert_eq!(r.upcoming[1].distance_m, Some(21100.0));
         assert_eq!(r.past[0].distance_m, None);
         assert!(r.upcoming[0].manual);
+    }
+
+    #[test]
+    fn zavod_jednou_za_den() {
+        let dir = TempDir::new("cal-race-dup");
+        let rt = Runtime::new(Store::open(&dir.0).unwrap(), vec![]).unwrap();
+        let df = df!("id" => ["garmin-bridge:1", "sheet:x", "manual:y"], "athlete_id" => [1i64; 3],
+            "source" => ["garmin-bridge", "sheet", "manual"], "date" => ["2027-04-04", "2027-04-04", "2027-05-01"],
+            "name" => ["Půlmaraton (Garmin)", "Půlmaraton (tabulka)", "Desítka"])
+        .unwrap();
+        rt.store.upsert(&RACES, df.clone()).unwrap();
+        let trust: Vec<String> = ["garmin-bridge", "sheet", "manual"].map(String::from).into();
+        let d = crate::calendar::dedupe_races(&df, &trust).unwrap();
+        assert_eq!(col_str(&d, "name"), ["Půlmaraton (Garmin)", "Desítka"]);
+        let trust: Vec<String> = ["sheet", "garmin-bridge"].map(String::from).into();
+        assert_eq!(col_str(&crate::calendar::dedupe_races(&df, &trust).unwrap(), "name")[0], "Půlmaraton (tabulka)");
+        // ruční závod ve stejný den se odmítne
+        assert_eq!(race_on(&rt, "2027-04-04").unwrap().map(|x| x.1), Some("garmin-bridge".to_string()));
+        assert!(race_on(&rt, "2027-04-05").unwrap().is_none());
+        assert_eq!(source_label(&rt, "manual"), "zapsaný ručně");
     }
 
     #[test]

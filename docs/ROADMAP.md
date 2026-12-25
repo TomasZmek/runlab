@@ -31,7 +31,7 @@ Převod plánu na trénink a zápis do hodinek dělá runlab sám přes vlastní
   „plan trenerky do Notion“ a „rozbor behu do Notion“ vypnout.
 
 ## Fáze 3: příprava na závody a progres
-- Závody z listu Poznámky (datum, cílový čas): odpočet, cílové tempo, plán objemu do závodu.
+- Závody z kalendáře Garmin Connect (jediný zdroj, #144; list Poznámky jen volitelně `SHEET_RACES=ano`), jeden závod na den: odpočet, cílové tempo, plán objemu do závodu.
 - Progres: predikce časů (Garmin + dotazník), VO2max, tempo na stejném tepu, objem, dlouhé běhy.
 - Připravenost: zátěž (akutní/chronická), HRV, spánek, body battery vs. plán.
 - Omezení z kalendáře (dovolené, služebky) přímo v plánu.

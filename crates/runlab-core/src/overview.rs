@@ -7,7 +7,7 @@ use crate::{
     health,
     module::Card,
     runtime::Runtime,
-    schema::{ACTIVITIES, HEALTH_DAILY, RACES},
+    schema::{ACTIVITIES, HEALTH_DAILY},
     web::{col_f64, col_str},
 };
 use anyhow::Result;
@@ -268,7 +268,7 @@ pub fn build(rt: &Runtime, today: NaiveDate) -> Result<Overview> {
         None => Health::default(),
     };
 
-    let next_race = match rt.store.read(&RACES)? {
+    let next_race = match calendar::races(rt)? {
         Some(df) => {
             let df = df.lazy().filter(col("date").gt_eq(lit(today.to_string()))).sort(["date"], Default::default()).collect()?;
             (df.height() > 0).then(|| {
