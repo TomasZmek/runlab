@@ -181,6 +181,7 @@
         {/each}
         <div class="wk">
           <b>{num(w.km, 1)}<small> km</small></b>
+          {#if w.plan_km > 0}<small class="plan-km" title="Plánované km podle převedených tréninků (odhad)">plán<br />cca {num(w.plan_km, 0)} km</small>{/if}
           {#if w.planned}
             <span class="ring" style:--p={w.done / w.planned} title="Splněno {w.done} z {w.planned}">{w.done}/{w.planned}</span>
           {/if}
@@ -230,7 +231,7 @@
     {/if}
   </section>
 
-  <PlanDialog bind:open={dlgOpen} plan={dlgPlan} date={dlgDate} statuses={data.plan_status} onsaved={() => reload++} />
+  <PlanDialog bind:open={dlgOpen} plan={dlgPlan} date={dlgDate} statuses={data.plan_status} easy={data.easy_pace} onsaved={() => reload++} />
 {/if}
 
 <style>
@@ -558,6 +559,10 @@
     font-weight: 400;
     color: var(--muted);
     font-size: 0.75rem;
+  }
+  .wk .plan-km {
+    text-align: right;
+    line-height: 1.2;
   }
   .ring {
     --p: 0;

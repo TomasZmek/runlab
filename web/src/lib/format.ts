@@ -18,6 +18,13 @@ export function pace(speed: number | null | undefined): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** Tempo v sekundách na km jako m:ss. */
+export function paceSec(sec: number | null | undefined): string {
+  if (!sec || sec <= 0) return '–';
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 /** Délka v sekundách: „1:05:30“ nebo „42:10“. */
 export function clock(sec: number | null | undefined): string {
   if (sec == null) return '–';

@@ -142,6 +142,8 @@ export type CalWorkout = {
   reason: string | null;
   lines: string[];
   km: number | null;
+  /** Odhad trvání v minutách (#33). */
+  min: number | null;
   /** Odeslání do hodinek: pending = nasucho (co by runlab udělal), sent, failed. */
   push: { state: 'pending' | 'sent' | 'failed'; note: string | null; at: string | null } | null;
 };
@@ -156,7 +158,8 @@ export type CalDay = {
   acts: CalAct[];
   watch: CalWatch[];
 };
-export type CalWeek = { week: string; days: CalDay[]; km: number; planned: number; done: number };
+export type CalWeek = { week: string; days: CalDay[]; km: number; plan_km: number; planned: number; done: number };
+export type EasyPace = { sec_per_km: number; runs: number; source: string };
 export type CalBlock = { id: string; start: string; end: string; kind: string; label: string; note: string; manual: boolean };
 export type CalMonth = {
   month: string;
@@ -168,6 +171,7 @@ export type CalMonth = {
   can_write: boolean;
   block_kinds: [string, string][];
   plan_status: [string, string][];
+  easy_pace: EasyPace;
   km: number;
   planned: number;
   done: number;

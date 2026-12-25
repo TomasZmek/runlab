@@ -87,8 +87,10 @@ pub struct WorkoutPreview {
     pub status: String,
     pub reason: Option<String>,
     pub lines: Vec<String>,
-    /// Odhad vzdálenosti v km (časové úseky po 6:00/km).
+    /// Odhad vzdálenosti v km (časové úseky bez tempa volným tempem, #33).
     pub km: Option<f64>,
+    /// Odhad trvání v minutách (úseky na vzdálenost bez tempa volným tempem, včetně pauz).
+    pub min: Option<f64>,
     /// Odeslání do hodinek (#106): `pending` (nasucho, co by se stalo), `sent`, `failed`.
     pub push: Option<PushState>,
 }
@@ -101,7 +103,7 @@ pub struct PushState {
 }
 
 /// Tréninky k položkám plánu podle `plan_entry_id`.
-pub(crate) fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPreview>> {
+pub(crate) fn load_workouts(rt: &Runtime, easy: f64) -> Result<HashMap<String, WorkoutPreview>> {
     let Some(df) = rt.store.read(&WORKOUTS)? else { return Ok(HashMap::new()) };
     let mut pushed: HashMap<String, PushState> = HashMap::new();
     if let Some(ws) = rt.store.read(&WORKOUT_STATUS)? {
@@ -131,7 +133,8 @@ pub(crate) fn load_workouts(rt: &Runtime) -> Result<HashMap<String, WorkoutPrevi
                 status: if ok { "ok".into() } else { "review".into() },
                 reason: (!ok).then(|| if reason[i].is_empty() { "trénink nejde převést".to_string() } else { reason[i].clone() }),
                 lines: w.as_ref().filter(|_| ok).map(|w| w.lines()).unwrap_or_default(),
-                km: w.as_ref().filter(|_| ok).map(|w| (w.est_meters() / 100.0).round() / 10.0).filter(|k| *k > 0.0),
+                km: w.as_ref().filter(|_| ok).map(|w| (w.est_meters_at(easy) / 100.0).round() / 10.0).filter(|k| *k > 0.0),
+                min: w.as_ref().filter(|_| ok).map(|w| (w.est_seconds(easy) / 60.0).round()).filter(|m| *m > 0.0),
                 push: pushed.remove(&id[i]),
             },
         );
@@ -184,6 +187,8 @@ pub struct Week {
     pub days: Vec<Day>,
     /// Běžecké km.
     pub km: f64,
+    /// Plánované km (odhad z převedených tréninků, #33).
+    pub plan_km: f64,
     pub planned: usize,
     pub done: usize,
 }
@@ -210,6 +215,8 @@ pub struct Month {
     pub can_write: bool,
     pub block_kinds: Vec<(&'static str, &'static str)>,
     pub plan_status: Vec<(&'static str, &'static str)>,
+    /// Volné tempo, ze kterého se odhadují km a minuty tréninků (#33).
+    pub easy_pace: crate::easy_pace::EasyPace,
     /// Souhrn měsíce (jen dny v měsíci): běžecké km, splněné a plánované tréninky.
     pub km: f64,
     pub planned: usize,
@@ -286,7 +293,8 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
     let watch = load_watch(rt, &from, &to)?;
     let watch_synced = watch.is_some();
     let watch = watch.unwrap_or_default();
-    let workouts = load_workouts(rt)?;
+    let easy = crate::easy_pace::estimate(rt, today);
+    let workouts = load_workouts(rt, easy.sec_per_km)?;
     let pairs = pair(&plans, &acts);
     let paired: HashMap<&String, ()> = pairs.values().map(|(a, _)| (a, ())).collect();
 
@@ -305,7 +313,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
     let mut d = first;
     while d <= last {
         let iso = d.iso_week();
-        let mut w = Week { week: format!("{}-W{:02}", iso.year(), iso.week()), days: vec![], km: 0.0, planned: 0, done: 0 };
+        let mut w = Week { week: format!("{}-W{:02}", iso.year(), iso.week()), days: vec![], km: 0.0, plan_km: 0.0, planned: 0, done: 0 };
         for _ in 0..7 {
             let ds = d.to_string();
             let in_month = d.month() == start.month();
@@ -346,6 +354,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
                     _ => "planned",
                 };
                 if kind != "rest" {
+                    w.plan_km += workouts.get(&p.id).and_then(|x| x.km).unwrap_or(0.0);
                     w.planned += 1;
                     m_plan += in_month as usize;
                 }
@@ -413,6 +422,7 @@ pub fn build(rt: &Runtime, start: NaiveDate, today: NaiveDate) -> Result<Month> 
         can_write: may("plan:write"),
         block_kinds: BLOCK_KINDS.to_vec(),
         plan_status: PLAN_STATUS.to_vec(),
+        easy_pace: easy,
         km: m_km,
         planned: m_plan,
         done: m_done,
