@@ -326,3 +326,70 @@ pub fn scheduled_df(items: &[Scheduled]) -> Result<DataFrame> {
         "sport" => s(&|x| x.sport.clone()),
     )?)
 }
+
+/// Závod z kalendáře Garminu (`/events`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RaceEvent {
+    pub id: String,
+    pub date: String,
+    pub name: String,
+    pub distance_m: Option<f64>,
+    pub goal_time_s: Option<f64>,
+    pub primary: bool,
+    pub location: Option<String>,
+}
+
+/// Závody z odpovědi `/events`: jen položky, které nejsou výslovně jen cílem (`race: false`).
+pub fn race_events(v: &Value) -> Vec<RaceEvent> {
+    let items: &[Value] = match v {
+        Value::Array(a) => a,
+        Value::Object(o) => o.values().find_map(Value::as_array).map(Vec::as_slice).unwrap_or(&[]),
+        _ => &[],
+    };
+    let num = |v: Option<&Value>| v.and_then(|x| x.as_f64().or_else(|| x.as_str()?.trim().parse().ok()));
+    let text = |it: &Value, p: &[&str]| p.iter().find_map(|p| it.pointer(p)?.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    items
+        .iter()
+        .filter(|it| it.get("race").or_else(|| it.get("isRace")).and_then(Value::as_bool) != Some(false))
+        .filter_map(|it| {
+            let id = match it.get("id").or_else(|| it.get("eventId"))? {
+                Value::Number(n) => n.to_string(),
+                Value::String(s) if !s.is_empty() => s.clone(),
+                _ => return None,
+            };
+            let date = text(it, &["/date", "/eventDate", "/calendarDate"])?.get(..10)?.to_string();
+            chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok()?;
+            let target = it.get("completionTarget");
+            let distance_m = target
+                .filter(|t| t.get("unitType").and_then(Value::as_str).is_none_or(|u| u == "distance"))
+                .and_then(|t| {
+                    let v = num(t.get("value"))?;
+                    let f = match t.get("unit").and_then(Value::as_str).unwrap_or("meter") {
+                        "kilometer" | "km" => 1000.0,
+                        "mile" | "mi" => 1609.344,
+                        "meter" | "m" => 1.0,
+                        _ => return None,
+                    };
+                    Some(v * f)
+                })
+                .filter(|m| *m > 0.0);
+            let goal = it.pointer("/eventCustomization/customGoal");
+            let goal_time_s = goal
+                .filter(|g| g.get("unitType").and_then(Value::as_str).is_none_or(|u| u == "time"))
+                .and_then(|g| num(g.get("value")))
+                .filter(|s| *s > 0.0);
+            let primary = ["/eventCustomization/isPrimaryEvent", "/isPrimaryEvent", "/primaryEvent"]
+                .iter()
+                .any(|p| it.pointer(p).and_then(Value::as_bool) == Some(true));
+            Some(RaceEvent {
+                id,
+                date,
+                name: text(it, &["/eventName", "/title", "/name"]).unwrap_or_else(|| "Závod".into()),
+                distance_m,
+                goal_time_s,
+                primary,
+                location: text(it, &["/location", "/locationName"]),
+            })
+        })
+        .collect()
+}

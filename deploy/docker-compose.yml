@@ -20,7 +20,7 @@ services:
   # Garmin most: jediné přihlášení ke Garminu pro runlab i n8n.
   # Jméno garmin-connect a port 8000 musí zůstat, n8n volá http://garmin-connect:8000.
   garmin-connect:
-    image: ghcr.io/tomaszmek/runlab-garmin:${RUNLAB_VERSION:-v0.10.1}
+    image: ghcr.io/tomaszmek/runlab-garmin:${RUNLAB_VERSION:-v0.11.0}
     container_name: garmin-connect
     restart: unless-stopped
     environment:
@@ -42,7 +42,7 @@ services:
 
   # runlab: web, úložiště (Parquet) a moduly.
   runlab:
-    image: ghcr.io/tomaszmek/runlab-core:${RUNLAB_VERSION:-v0.10.1}
+    image: ghcr.io/tomaszmek/runlab-core:${RUNLAB_VERSION:-v0.11.0}
     container_name: runlab
     restart: unless-stopped
     depends_on:
@@ -58,6 +58,7 @@ services:
       # tréninky z plánu do hodinek: vypnuto / nasucho (jen ukáže, co by poslal) / zapisovat
       GARMIN_PUSH: ${GARMIN_PUSH:-nasucho}
       GARMIN_DEVICE_ID: ${GARMIN_DEVICE_ID:-}
+      SHEET_RACES: ${SHEET_RACES:-ne}
       TZ: ${TZ:-Europe/Prague}
     volumes:
       - ${RUNLAB_DATA_DIR:?nastav RUNLAB_DATA_DIR (složka pro data runlabu)}:/data

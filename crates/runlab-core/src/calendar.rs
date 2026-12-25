@@ -128,8 +128,33 @@ pub(crate) fn load_blocks(rt: &Runtime, from: &str, to: &str) -> Result<Vec<Bloc
     Ok((0..df.height()).map(|i| (id[i].clone(), s[i].clone(), e[i].clone(), k[i].clone(), n[i].clone(), src[i].clone())).collect())
 }
 
+/// Závody bez duplicit (#144): jeden na den. Když ho má víc zdrojů (Garmin, tabulka, ručně),
+/// vyhrává zdroj, který je výš v pořadí důvěry; zdroje mimo pořadí jsou poslední.
+pub fn races(rt: &Runtime) -> Result<Option<DataFrame>> {
+    let Some(df) = rt.store.read(&RACES)? else { return Ok(None) };
+    let trust = rt.trust();
+    Ok(Some(dedupe_races(&df, &trust)?))
+}
+
+pub fn dedupe_races(df: &DataFrame, trust: &[String]) -> Result<DataFrame> {
+    let (date, src, name) = (col_str(df, "date"), col_str(df, "source"), col_str(df, "name"));
+    let rank = |s: &str| trust.iter().position(|t| t == s).unwrap_or(trust.len());
+    let mut idx: Vec<usize> = (0..df.height()).collect();
+    idx.sort_by(|a, b| date[*a].get(..10).cmp(&date[*b].get(..10)).then(rank(&src[*a]).cmp(&rank(&src[*b]))).then(name[*a].cmp(&name[*b])));
+    let mut keep = vec![false; df.height()];
+    let mut last: Option<&str> = None;
+    for i in idx {
+        let d = date[i].get(..10).unwrap_or(&date[i]);
+        if last != Some(d) {
+            keep[i] = true;
+            last = Some(d);
+        }
+    }
+    Ok(df.filter(&BooleanChunked::from_slice("keep".into(), &keep))?)
+}
+
 pub(crate) fn load_races(rt: &Runtime, from: &str, to: &str) -> Result<Vec<(String, String)>> {
-    let Some(df) = rt.store.read(&RACES)? else { return Ok(vec![]) };
+    let Some(df) = races(rt)? else { return Ok(vec![]) };
     let df = df.lazy().filter(col("date").gt_eq(lit(from)).and(col("date").lt_eq(lit(to)))).collect()?;
     let (d, n) = (col_str(&df, "date"), col_str(&df, "name"));
     Ok((0..df.height()).map(|i| (d[i].clone(), n[i].clone())).collect())

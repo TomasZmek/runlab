@@ -20,7 +20,7 @@ Soubory: `docker-compose.yml` (neměnit) a `.env.example` (vzor nastavení).
 
 | Proměnná | Příklad | Význam |
 |---|---|---|
-| `RUNLAB_VERSION` | `v0.10.1` | verze obrazů; aktualizace = změnit a znovu nasadit |
+| `RUNLAB_VERSION` | `v0.11.0` | verze obrazů; aktualizace = změnit a znovu nasadit |
 | `GARMIN_API_KEY` | (tajné) | klíč mostu, aspoň 32 znaků, **stejný jako v n8n** |
 | `GARMIN_TOKENS_DIR` | `/volume1/docker/garmin-connect/tokens` | složka s Garmin tokenem |
 | `GARMINTOKENS` | `/data/tokens` | cesta k tokenu v kontejneru, měň jen podle starého kontejneru |
@@ -30,6 +30,7 @@ Soubory: `docker-compose.yml` (neměnit) a `.env.example` (vzor nastavení).
 | `TZ` | `Europe/Prague` | časové pásmo |
 | `GARMIN_PUSH` | `nasucho` | tréninky z plánu do hodinek: `vypnuto`, `nasucho` (jen ukáže, co by poslal), `zapisovat` |
 | `GARMIN_DEVICE_ID` | (prázdné) | hodinky pro odeslání; prázdné = jediné nebo hlavní zařízení v Garminu |
+| `SHEET_RACES` | `ne` | `ano` = závody i z listu Poznámky v tabulce; jinak jen z Garmin Connect |
 
 ### Přechod z n8n na odesílání z runlabu (#106)
 1. Nech `GARMIN_PUSH=nasucho` a v Moduly → joby spusť „Tréninky z plánu do hodinek“. Zpráva jobu i detail
