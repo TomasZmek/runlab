@@ -127,15 +127,8 @@ pub async fn fetch_wellness_day(sc: &Garmin, day: NaiveDate) -> Result<DataFrame
         .and_then(Value::as_f64);
     let sleep_s = sleep.pointer("/dailySleepDTO/sleepTimeSeconds").and_then(Value::as_f64);
     let sleep_score = sleep.pointer("/dailySleepDTO/sleepScores/overall/value").and_then(Value::as_f64);
-    let ready_score = ready.get(0).and_then(|r| r.get("score")).and_then(Value::as_f64);
-    let vals: Vec<f64> = bb
-        .get(0)
-        .and_then(|x| x.get("bodyBatteryValuesArray"))
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|p| p.get(1).and_then(Value::as_f64)).collect())
-        .unwrap_or_default();
-    let bb_max = vals.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.max(v))));
-    let bb_min = vals.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.min(v))));
+    let ready_score = readiness_score(&ready);
+    let (bb_min, bb_max) = body_battery_range(&bb);
 
     df!(
         "athlete_id" => vec![DEFAULT_ATHLETE], "source" => vec![SOURCE],
@@ -144,6 +137,47 @@ pub async fn fetch_wellness_day(sc: &Garmin, day: NaiveDate) -> Result<DataFrame
         "readiness" => vec![ready_score], "bb_max" => vec![bb_max], "bb_min" => vec![bb_min]
     )
     .context("wellness df")
+}
+
+/// Skóre připravenosti z `/wellness/readiness`. Garmin vrací seznam záznamů za den
+/// (ranní po probuzení a pozdější aktualizace): bereme ranní (`AFTER_WAKEUP_RESET`),
+/// jinak nejnovější podle `timestamp`. Ranní skóre ukazuje i Garmin v ranním přehledu.
+pub fn readiness_score(v: &Value) -> Option<f64> {
+    let score = |e: &Value| e.get("score").and_then(Value::as_f64);
+    let entries: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(_) => vec![v],
+        _ => vec![],
+    };
+    let entries: Vec<&Value> = entries.into_iter().filter(|e| score(e).is_some()).collect();
+    let morning = entries
+        .iter()
+        .find(|e| e.get("inputContext").and_then(Value::as_str) == Some("AFTER_WAKEUP_RESET"));
+    let ts = |e: &&&Value| e.get("timestamp").and_then(Value::as_str).unwrap_or("").to_string();
+    morning.or_else(|| entries.iter().max_by_key(ts)).and_then(|e| score(e))
+}
+
+/// Minimum a maximum Body Battery za den z `/wellness/body-battery`. Sloupec úrovně
+/// hledáme podle `bodyBatteryValueDescriptorDTOList` (klíč `bodyBatteryLevel`),
+/// bez popisu sloupců platí `[čas, úroveň]`.
+pub fn body_battery_range(v: &Value) -> (Option<f64>, Option<f64>) {
+    let Some(day) = v.get(0) else { return (None, None) };
+    let idx = day
+        .get("bodyBatteryValueDescriptorDTOList")
+        .and_then(Value::as_array)
+        .and_then(|a| {
+            a.iter().find(|d| d.get("bodyBatteryValueDescriptorKey").and_then(Value::as_str) == Some("bodyBatteryLevel"))
+        })
+        .and_then(|d| d.get("bodyBatteryValueDescriptorIndex").and_then(Value::as_u64))
+        .unwrap_or(1) as usize;
+    let vals: Vec<f64> = day
+        .get("bodyBatteryValuesArray")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|p| p.get(idx).and_then(Value::as_f64)).collect())
+        .unwrap_or_default();
+    let min = vals.iter().copied().reduce(f64::min);
+    let max = vals.iter().copied().reduce(f64::max);
+    (min, max)
 }
 
 /// Kola aktivity z odpovědi `/activities/{id}/splits` (`lapDTOs`).
@@ -392,4 +426,58 @@ pub fn race_events(v: &Value) -> Vec<RaceEvent> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Syntetické vzorky ve tvaru skutečných odpovědí mostu (#28), hodnoty jsou vymyšlené.
+
+    #[test]
+    fn pripravenost_bere_ranni_zaznam() {
+        let v = json!([
+            {"timestamp": "2026-01-05T15:00:00.0", "score": 40, "level": "LOW", "inputContext": "UPDATE_REALTIME_VARIABLES"},
+            {"timestamp": "2026-01-05T05:30:00.0", "score": 72, "level": "HIGH", "inputContext": "AFTER_WAKEUP_RESET"},
+        ]);
+        assert_eq!(readiness_score(&v), Some(72.0));
+    }
+
+    #[test]
+    fn pripravenost_bez_ranniho_bere_nejnovejsi() {
+        let v = json!([
+            {"timestamp": "2026-01-05T05:30:00.0", "score": 60, "inputContext": null},
+            {"timestamp": "2026-01-05T15:00:00.0", "score": 45, "inputContext": null},
+            {"timestamp": "2026-01-05T18:00:00.0", "score": null},
+        ]);
+        assert_eq!(readiness_score(&v), Some(45.0));
+        assert_eq!(readiness_score(&json!([])), None);
+        assert_eq!(readiness_score(&Value::Null), None);
+        assert_eq!(readiness_score(&json!({"score": 55})), Some(55.0));
+    }
+
+    #[test]
+    fn body_battery_podle_popisu_sloupcu() {
+        let v = json!([{
+            "date": "2026-01-05", "charged": 50, "drained": 60,
+            "bodyBatteryValuesArray": [[1767571200000i64, 35], [1767600000000i64, 81], [1767650000000i64, 22]],
+            "bodyBatteryValueDescriptorDTOList": [
+                {"bodyBatteryValueDescriptorIndex": 0, "bodyBatteryValueDescriptorKey": "timestamp"},
+                {"bodyBatteryValueDescriptorIndex": 1, "bodyBatteryValueDescriptorKey": "bodyBatteryLevel"}
+            ]
+        }]);
+        assert_eq!(body_battery_range(&v), (Some(22.0), Some(81.0)));
+        // Jiné pořadí sloupců: úroveň se najde podle popisu, null hodnoty se vynechají.
+        let v = json!([{
+            "bodyBatteryValuesArray": [["MEASURED", 30, 1], ["MEASURED", null, 2], ["MEASURED", 70, 3]],
+            "bodyBatteryValueDescriptorDTOList": [
+                {"bodyBatteryValueDescriptorIndex": 1, "bodyBatteryValueDescriptorKey": "bodyBatteryLevel"},
+                {"bodyBatteryValueDescriptorIndex": 2, "bodyBatteryValueDescriptorKey": "timestamp"}
+            ]
+        }]);
+        assert_eq!(body_battery_range(&v), (Some(30.0), Some(70.0)));
+        assert_eq!(body_battery_range(&json!([{"bodyBatteryValuesArray": [[1, 20], [2, 80]]}])), (Some(20.0), Some(80.0)));
+        assert_eq!(body_battery_range(&Value::Null), (None, None));
+    }
 }
