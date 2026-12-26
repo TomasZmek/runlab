@@ -185,6 +185,7 @@ pub fn laps_df(activity_id: &str, v: &Value) -> Result<DataFrame> {
     let laps = v.get("lapDTOs").and_then(Value::as_array).cloned().unwrap_or_default();
     let (mut lap, mut off, mut dist, mut dur, mut hr, mut mx, mut spd, mut el) =
         (vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut kind, mut cad): (Vec<Option<String>>, Vec<Option<f64>>) = (vec![], vec![]);
     let mut acc = 0.0;
     for (i, l) in laps.iter().enumerate() {
         let d = f(l, "duration");
@@ -197,12 +198,14 @@ pub fn laps_df(activity_id: &str, v: &Value) -> Result<DataFrame> {
         mx.push(f(l, "maxHR"));
         spd.push(f(l, "averageSpeed"));
         el.push(f(l, "elevationGain"));
+        kind.push(l.get("intensityType").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_uppercase));
+        cad.push(f(l, "averageRunCadence"));
     }
     let n = lap.len();
     Ok(df!(
         "athlete_id" => vec![DEFAULT_ATHLETE; n], "activity_id" => vec![activity_id; n], "lap" => lap,
         "start_offset_s" => off, "distance_m" => dist, "duration_s" => dur, "avg_hr" => hr, "max_hr" => mx,
-        "avg_speed" => spd, "elevation_m" => el
+        "avg_speed" => spd, "elevation_m" => el, "intensity" => kind, "avg_cadence" => cad
     )?)
 }
 

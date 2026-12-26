@@ -80,7 +80,7 @@
     flex: 0 0 248px;
     background: var(--surface);
     border-right: 1px solid var(--line);
-    padding: 20px 16px 16px;
+    padding: 16px 16px 12px;
     display: flex;
     flex-direction: column;
     position: sticky;

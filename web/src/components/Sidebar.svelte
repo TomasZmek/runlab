@@ -118,9 +118,9 @@
   nav {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
     flex: 1;
-    padding-top: 20px;
+    padding-top: 14px;
   }
   .group {
     display: flex;
@@ -128,14 +128,14 @@
     gap: 2px;
   }
   .group .label {
-    padding: 0 12px 6px;
+    padding: 0 12px 4px;
   }
   nav a {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 7px 12px;
+    padding: 6px 12px;
     border-radius: var(--radius-sm);
     color: var(--text-2);
     text-decoration: none;
@@ -157,10 +157,10 @@
   .foot {
     margin-top: auto;
     border-top: 1px solid var(--line);
-    padding-top: 12px;
+    padding-top: 10px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
   .theme {
     display: flex;
