@@ -281,7 +281,7 @@
     margin-bottom: var(--gap);
   }
   .main.solo {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .mapcard {
     padding: 8px;
@@ -331,9 +331,12 @@
     font-family: var(--font-num);
     font-variant-numeric: tabular-nums;
   }
+  .zones th,
+  .zones td {
+    white-space: nowrap;
+  }
   .zones th {
     font-weight: 600;
-    white-space: nowrap;
   }
   .zones th i {
     display: inline-block;
@@ -344,6 +347,7 @@
   }
   .zones .bar {
     width: 40%;
+    min-width: 24px;
   }
   .zones .bar span {
     display: block;
@@ -418,7 +422,7 @@
   }
   @media (max-width: 1100px) {
     .main {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .mapcard {
       min-height: 340px;

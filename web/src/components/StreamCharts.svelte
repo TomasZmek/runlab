@@ -92,13 +92,15 @@
     hover = lo > 0 && v - x[lo - 1] < x[lo] - v ? lo - 1 : lo;
   }
 
+  // počet popisků osy podle šířky, aby se na telefonu nepřekrývaly (~56 px na popisek)
+  const maxTicks = $derived(Math.max(3, Math.min(10, Math.floor(plotW / 56))));
   const ticks = $derived.by(() => {
     if (byDist) {
       const kmMax = xMax / 1000;
-      const step = [0.5, 1, 2, 5, 10, 20, 50].find((s) => kmMax / s <= 10) ?? 100;
+      const step = [0.5, 1, 2, 5, 10, 20, 50].find((s) => kmMax / s <= maxTicks) ?? 100;
       return Array.from({ length: Math.floor(kmMax / step) + 1 }, (_, i) => ({ v: i * step * 1000, l: `${num(i * step, step < 1 ? 1 : 0)} km` })).slice(1);
     }
-    const step = [300, 600, 900, 1800, 3600].find((s) => xMax / s <= 8) ?? 7200;
+    const step = [300, 600, 900, 1800, 3600].find((s) => xMax / s <= Math.min(8, maxTicks)) ?? 7200;
     return Array.from({ length: Math.floor(xMax / step) + 1 }, (_, i) => ({ v: i * step, l: clock(i * step) })).slice(1);
   });
   const xLabel = (i: number) => (byDist ? `${num((x[i] ?? 0) / 1000, 2)} km` : clock(x[i]));
