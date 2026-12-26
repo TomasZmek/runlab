@@ -4,6 +4,7 @@
   import { km, pace, duration, num, clock } from '../lib/format';
   import { icons, label } from '../lib/activity';
   import type { ActivityDetail } from '../lib/types';
+  import { findIntervals, sheetText } from '../lib/intervals';
   import RouteMap from '../components/RouteMap.svelte';
   import StreamCharts from '../components/StreamCharts.svelte';
 
@@ -68,6 +69,27 @@
   const lapMin = $derived(Math.min(...lapSpeeds.filter((v) => v > 0), lapMax));
   const lapW = (v: number | null) => (v ? 30 + ((v - lapMin) / Math.max(0.01, lapMax - lapMin)) * 70 : 0);
 
+  // intervaly (#158): úseky s tempem a tepem a zápis do tabulky
+  const iv = $derived(run && d ? findIntervals(d.laps) : null);
+  const ivText = $derived(iv ? sheetText(iv) : '');
+  const ivHasCadence = $derived(!!iv?.groups.some((g) => g.laps.some((l) => l.cadence != null)));
+  let copied = $state(false);
+  let ivArea = $state<HTMLTextAreaElement | null>(null);
+  async function copyIntervals() {
+    try {
+      // schránka jde jen přes https nebo localhost; na NASu po http zbývá označit text a execCommand
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(ivText);
+      else {
+        ivArea?.select();
+        if (!document.execCommand('copy')) throw new Error('kopírování nejde');
+      }
+      copied = true;
+      setTimeout(() => (copied = false), 2000);
+    } catch {
+      ivArea?.select();
+    }
+  }
+
   function dateLong(start: string) {
     const dt = new Date(start.replace(' ', 'T'));
     return dt.toLocaleDateString('cs-CZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' · ' + start.slice(11, 16);
@@ -104,6 +126,58 @@
       </div>
     {/each}
   </section>
+
+  {#if iv}
+    <section class="card intervals">
+      <div class="ivhead">
+        <h2>Intervaly</h2>
+        <span class="muted small0">{iv.source === 'watch' ? 'úseky podle hodinek' : 'odhad podle tempa kol'}</span>
+      </div>
+      {#each iv.groups as g, gi (gi)}
+        <table class="ivtable">
+          <thead>
+            <tr>
+              <th>{iv.groups.length > 1 && g.label ? g.label : '#'}</th>
+              <th class="num">čas</th>
+              <th class="num">tempo</th>
+              <th class="num">tep</th>
+              <th class="num">max</th>
+              {#if ivHasCadence}<th class="num">kadence</th>{/if}
+            </tr>
+          </thead>
+          <tbody>
+            {#each g.laps as l, i (l.lap)}
+              <tr>
+                <td class="muted">{i + 1}.{#if iv.groups.length === 1 && g.label}<span class="dist"> {km(l.distance_m, 2)} km</span>{/if}</td>
+                <td class="num">{clock(l.duration_s)}</td>
+                <td class="num ivpace"><b>{speed(l.avg_speed)}</b></td>
+                <td class="num"><b>{num(l.avg_hr)}</b></td>
+                <td class="num muted">{num(l.max_hr)}</td>
+                {#if ivHasCadence}<td class="num muted">{num(l.cadence)}</td>{/if}
+              </tr>
+            {/each}
+          </tbody>
+          {#if g.laps.length > 1}
+            <tfoot>
+              <tr>
+                <td class="muted">průměr</td>
+                <td></td>
+                <td class="num ivpace"><b>{speed(g.avgSpeed)}</b></td>
+                <td class="num">{num(g.laps.reduce((s, l) => s + (l.avg_hr ?? 0), 0) / Math.max(1, g.laps.filter((l) => l.avg_hr != null).length))}</td>
+                <td></td>
+                {#if ivHasCadence}<td></td>{/if}
+              </tr>
+            </tfoot>
+          {/if}
+        </table>
+      {/each}
+      <div class="sheet">
+        <span class="label">Zápis do tabulky</span>
+        <textarea bind:this={ivArea} readonly rows={ivText.split('\n').length} value={ivText} aria-label="Zápis intervalů do tabulky"></textarea>
+        <button class="btn sm" onclick={copyIntervals}>{copied ? 'Zkopírováno' : 'Kopírovat'}</button>
+      </div>
+    </section>
+  {/if}
 
   {#if hasRoute || hasStreams}
     <section class={['main', { solo: !hasRoute || !hasStreams }]}>
@@ -158,7 +232,7 @@
           </thead>
           <tbody>
             {#each d.laps as l (l.lap)}
-              <tr>
+              <tr class={{ work: iv?.work.has(l.lap) }}>
                 <td class="muted">{l.lap}</td>
                 <td class="num">{km(l.distance_m, 2)}</td>
                 <td class="num">{clock(l.duration_s)}</td>
@@ -377,6 +451,67 @@
   .small {
     font-size: 0.8125rem;
     margin: 12px 0 0;
+  }
+  .intervals {
+    margin-bottom: var(--gap);
+  }
+  .ivhead {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .ivhead h2 {
+    margin: 0;
+  }
+  .small0 {
+    font-size: 0.8125rem;
+  }
+  .ivtable {
+    max-width: 560px;
+    margin-bottom: 12px;
+  }
+  .ivtable b {
+    font-family: var(--font-num);
+    font-weight: 600;
+  }
+  .ivpace b {
+    color: var(--accent-strong);
+  }
+  .ivtable tfoot td {
+    border-top: 1px solid var(--line);
+  }
+  .dist {
+    font-size: 0.75rem;
+  }
+  .sheet {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .sheet .label {
+    flex-basis: 100%;
+    color: var(--muted);
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .sheet textarea {
+    flex: 1;
+    min-width: 0;
+    resize: vertical;
+    font-family: var(--font-num);
+    font-size: 0.875rem;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .laps tr.work td {
+    background: var(--accent-soft);
   }
   .note,
   .empty {

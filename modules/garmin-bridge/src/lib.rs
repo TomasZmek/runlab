@@ -720,6 +720,14 @@ mod tests {
         assert_eq!(runlab_core::web::col_f64(&df, "elevation"), vec![Some(200.0), Some(201.0)]);
         let laps = laps_df("garmin-bridge:1", &json!({"lapDTOs": [{"duration": 100.0}, {"duration": 50.0}]})).unwrap();
         assert_eq!(runlab_core::web::col_f64(&laps, "start_offset_s"), vec![Some(0.0), Some(100.0)]);
+        // typ úseku a kadence (#158): chybějící = null, typ velkými písmeny
+        let laps = laps_df(
+            "garmin-bridge:1",
+            &json!({"lapDTOs": [{"intensityType": "interval", "averageRunCadence": 158.4}, {"intensityType": 3}, {}]}),
+        )
+        .unwrap();
+        assert_eq!(runlab_core::web::col_str(&laps, "intensity"), vec!["INTERVAL", "", ""]);
+        assert_eq!(runlab_core::web::col_f64(&laps, "avg_cadence"), vec![Some(158.4), None, None]);
     }
 
     #[test]

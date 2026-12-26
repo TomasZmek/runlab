@@ -89,9 +89,11 @@ pub static ACTIVITIES: Table = Table {
     ],
 };
 
+/// Kola aktivity. Verze 2 přidala `intensity` (typ úseku z hodinek: `WARMUP`, `INTERVAL`, `ACTIVE`,
+/// `RECOVERY`, `REST`, `COOLDOWN`; starší kola ho nemají) a `avg_cadence` (kroky za minutu) (#158).
 pub static ACTIVITY_LAPS: Table = Table {
     name: "activity_laps",
-    version: 1,
+    version: 2,
     key: &["athlete_id", "activity_id", "lap"],
     columns: &[
         i("athlete_id"),
@@ -104,6 +106,8 @@ pub static ACTIVITY_LAPS: Table = Table {
         f("max_hr"),
         f("avg_speed"),
         f("elevation_m"),
+        t("intensity"),
+        f("avg_cadence"),
     ],
 };
 

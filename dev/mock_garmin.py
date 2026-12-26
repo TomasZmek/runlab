@@ -156,9 +156,30 @@ def bb(start: str, end: str | None = None):
 @app.get("/activities/{aid}/splits")
 def splits(aid: int):
     rnd = random.Random(aid)
-    return {"lapDTOs": [{"lapIndex": i + 1, "distance": 1000.0, "duration": 1000 / (sp := rnd.uniform(2.9, 3.5)),
-                         "averageSpeed": sp, "averageHR": rnd.randint(135, 160), "maxHR": rnd.randint(160, 175),
-                         "elevationGain": rnd.randint(0, 15)} for i in range(rnd.choice([6, 8, 10]))]}
+    kind = aid % 3
+    if kind == 0:  # volný běh: kola po kilometru bez struktury
+        return {"lapDTOs": [lap(rnd, i, 1000.0, rnd.uniform(2.9, 3.5), "ACTIVE") for i in range(rnd.choice([6, 8, 10]))]}
+    # intervaly 6x1 km s pauzou, před nimi 2 rovinky; u kind 2 bez typu úseku (starší kola, odhad podle tempa)
+    laps = [lap(rnd, 0, 2000.0, rnd.uniform(2.4, 2.6), "WARMUP")]
+    for _ in range(2):
+        laps += [lap(rnd, len(laps), 100.0, rnd.uniform(4.3, 4.7), "INTERVAL"), lap(rnd, len(laps) + 1, 60.0, 1.3, "RECOVERY")]
+    for r in range(6):
+        laps.append(lap(rnd, len(laps), 1000.0, rnd.uniform(2.9, 3.05), "INTERVAL"))
+        if r < 5:
+            laps.append(lap(rnd, len(laps), 200.0, rnd.uniform(1.4, 1.8), "RECOVERY"))
+    laps.append(lap(rnd, len(laps), 2000.0, rnd.uniform(2.3, 2.5), "COOLDOWN"))
+    if kind == 2:
+        for x in laps:
+            del x["intensityType"]
+    return {"lapDTOs": laps}
+
+
+def lap(rnd, i, dist, sp, intensity):
+    fast = intensity == "INTERVAL"
+    return {"lapIndex": i + 1, "distance": dist, "duration": dist / sp, "averageSpeed": sp,
+            "averageHR": rnd.randint(145, 158) if fast else rnd.randint(118, 140), "maxHR": rnd.randint(158, 172),
+            "averageRunCadence": rnd.uniform(160, 172) if fast else rnd.uniform(148, 156),
+            "elevationGain": rnd.randint(0, 15), "intensityType": intensity}
 
 
 @app.get("/activities/{aid}/details")
