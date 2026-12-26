@@ -73,6 +73,10 @@ export type Lap = {
   avg_hr: number | null;
   max_hr: number | null;
   elevation_m: number | null;
+  /** Typ úseku z hodinek (`INTERVAL`, `RECOVERY`, `WARMUP`, …), u starších kol `null`. */
+  intensity: string | null;
+  /** Průměrná kadence (kroky/min). */
+  cadence: number | null;
 };
 
 export type Streams = {

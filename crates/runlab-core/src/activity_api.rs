@@ -223,6 +223,10 @@ pub struct Lap {
     pub avg_hr: Option<f64>,
     pub max_hr: Option<f64>,
     pub elevation_m: Option<f64>,
+    /// Typ úseku z hodinek (`INTERVAL`, `RECOVERY`, …); `None` u starších kol a aktivit bez struktury.
+    pub intensity: Option<String>,
+    /// Průměrná kadence v krocích za minutu.
+    pub cadence: Option<f64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -332,8 +336,17 @@ fn one(rt: &Runtime, id: &str) -> Result<Option<Detail>> {
     if let Some(df) = rt.store.read(&ACTIVITY_LAPS)? {
         let df = df.lazy().filter(col("activity_id").eq(lit(id))).sort(["lap"], Default::default()).collect()?;
         let n = |k| col_f64(&df, k);
-        let (lap, dist, dur, spd, hr, mx, el) =
-            (n("lap"), n("distance_m"), n("duration_s"), n("avg_speed"), n("avg_hr"), n("max_hr"), n("elevation_m"));
+        let (lap, dist, dur, spd, hr, mx, el, cad) = (
+            n("lap"),
+            n("distance_m"),
+            n("duration_s"),
+            n("avg_speed"),
+            n("avg_hr"),
+            n("max_hr"),
+            n("elevation_m"),
+            n("avg_cadence"),
+        );
+        let kind = col_str(&df, "intensity");
         laps = (0..df.height())
             .map(|i| Lap {
                 lap: lap[i].unwrap_or(i as f64 + 1.0) as u32,
@@ -343,6 +356,8 @@ fn one(rt: &Runtime, id: &str) -> Result<Option<Detail>> {
                 avg_hr: hr[i],
                 max_hr: mx[i],
                 elevation_m: el[i],
+                intensity: kind.get(i).filter(|k| !k.is_empty()).cloned(),
+                cadence: cad.get(i).copied().flatten(),
             })
             .collect();
     }
