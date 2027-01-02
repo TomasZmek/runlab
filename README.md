@@ -44,7 +44,7 @@ Garmin Connect is only the data source and the way to your watch.
 - **Energy:** daily calorie expenditure, Peaka's own estimate next to Garmin's (running from weight and distance,
   BMR from body composition, Garmin's active calories trimmed), and a 7-day forecast from your training plan.
 - **Food log:** a few taps on the phone: your own food database with recent foods first, portions, saved meals,
-  "same as yesterday"; with a goal you choose (maintain, lose weight, build muscle) the day shows how many kcal, protein, carbs and
+  "same as yesterday"; with a goal you choose (maintain, lose weight, build muscle, or a target weight with a sensible pace, daily deficit and estimated date) the day shows how many kcal, protein, carbs and
   fat you have left and a recommendation for each meal; carbs follow the day's training (g per kg of body weight). Products from
   [Open Food Facts](https://openfoodfacts.org) by name or by scanning the barcode with the phone camera; a product
   that is not there can be read from a photo of its nutrition label by your AI model, with the values cross-checked.

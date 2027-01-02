@@ -1113,6 +1113,7 @@ msgstr ""
 
 #: src/components/StreamCharts.svelte
 #: src/routes/Aktivita.svelte
+#: src/routes/Jidlo.svelte
 #: src/routes/ZavodDetail.svelte
 #: src/routes/Zony.svelte
 #: src/routes/m/Priprava.svelte
@@ -1965,6 +1966,26 @@ msgid "O 10 % víc než výdej a víc bílkovin."
 msgstr ""
 
 #: src/routes/Jidlo.svelte
+msgid "Cílová váha"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Zadáš váhu a případně termín, Peaka spočítá rozumné tempo a denní deficit."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Pozvolna"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Středně"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Rychleji"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
 msgid "klidový den"
 msgstr ""
 
@@ -2058,6 +2079,38 @@ msgstr ""
 
 #: src/routes/Jidlo.svelte
 msgid "přes o {g} g"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Cílová váha {kg} kg je splněná"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Teď ji drž: příjem = výdej dne."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Cíl {t} kg · zbývá {l} kg"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "{w} kg týdně (deficit {k} kcal denně)"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "{w} kg týdně (přebytek {k} kcal denně)"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "cíle dosáhneš kolem {d}"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Do {d} to rozumným tempem nejde, počítám s nejvyšším rozumným tempem ({w} kg týdně). Reálný termín je kolem {e}."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Podle vážení za 4 týdny: {w} kg týdně"
 msgstr ""
 
 #: src/routes/Jidlo.svelte
@@ -2263,6 +2316,34 @@ msgstr ""
 
 #: src/routes/Jidlo.svelte
 msgid "Cíl jídelníčku"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Cílová váha (kg)"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Termín (nepovinný)"
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Chybí ti aktuální váha: po uložení si o ni Jídelníček řekne."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Tuhle váhu už máš ({kg} kg)."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Z {now} kg: {w} kg týdně ({p} % váhy), {k} kcal denně, cíl kolem {d}."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Termín je moc blízko: rozumné je nejvýš 1 % váhy týdně při hubnutí a 0,5 % při nabírání. Počítá se s tím nejvyšším."
+msgstr ""
+
+#: src/routes/Jidlo.svelte
+msgid "Rozumné tempo je 0,5–1 % váhy týdně, pomalejší lépe chrání svaly. Deficit je nejvýš 25 % výdeje dne, v den dlouhého tréninku poloviční."
 msgstr ""
 
 #: src/routes/Jidlo.svelte
@@ -7522,11 +7603,23 @@ msgid "Srážka aktivních kalorií Garminu v % (hodinky je spíš nadhodnocují
 msgstr ""
 
 #: modules/energy/src/lib.rs
-msgid "Cíl jídelníčku: maintain (udržet), lose_mild (mírně hubnout), lose (hubnout), gain (nabírat svaly); volí se v Jídelníčku"
+msgid "Cíl jídelníčku: maintain (udržet), lose_mild (mírně hubnout), lose (hubnout), gain (nabírat svaly), weight (cílová váha); volí se v Jídelníčku"
 msgstr ""
 
 #: modules/energy/src/lib.rs
 msgid "Rozdělení dne do jídel v % (snídaně, oběd, večeře, svačiny)"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "Cílová váha v kg (cíl weight)"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "Termín cílové váhy (RRRR-MM-DD), prázdné = podle tempa"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "Tempo k cílové váze: gentle, moderate, fast"
 msgstr ""
 
 #: modules/energy/src/lib.rs
@@ -7543,6 +7636,22 @@ msgstr ""
 
 #: modules/energy/src/lib.rs
 msgid "rozdělení jídel musí dát dohromady 100 %"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "cílová váha musí být 30 až 250 kg"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "termín musí být datum v budoucnu"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "neznámé tempo"
+msgstr ""
+
+#: modules/energy/src/lib.rs
+msgid "k cíli zadej cílovou váhu"
 msgstr ""
 
 #: modules/fit-import/src/fit.rs

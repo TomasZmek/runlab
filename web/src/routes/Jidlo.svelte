@@ -2,11 +2,11 @@
   // Jídelníček (#345): zápis jídla na telefonu na pár klepnutí a denní přehled proti výdeji (#342).
   // Hledání ve vlastní databázi i v modulech databází (#344), naposledy zapsané, porce, uložená jídla,
   // kopie jídla ze včerejška.
-  import { Button, Card, Empty, Field, Notice, PageHeader, Sheet, Skeleton, Toast } from '../lib/ui';
+  import { Button, Card, Empty, Field, Notice, PageHeader, Segmented, Sheet, Skeleton, Toast } from '../lib/ui';
   import { locale, t, ts } from '../lib/i18n.svelte';
   import { get, post, put, del, type Me } from '../lib/api';
   import { navigate, route } from '../lib/router.svelte';
-  import { num } from '../lib/format';
+  import { dayMonth, num } from '../lib/format';
   import Icon from '../components/Icon.svelte';
   import BarcodeScanner from '../components/BarcodeScanner.svelte';
   import PageLinks from '../components/PageLinks.svelte';
@@ -38,7 +38,23 @@
   type Hits = { own: Food[]; external: { module: string; name: string; items: Food[]; error: string | null }[] };
   type MealTarget = { meal: string; pct: number; kcal: number; protein: number; carbs: number; fat: number };
   type Target = { kcal: number; protein: number; carbs: number; fat: number; protein_gkg: number; carbs_gkg: number; adjust_pct: number; meals: MealTarget[] };
-  type Goal = { date: string; goal: string | null; split: number[]; burn: number | null; forecast: boolean; minutes: number; load: string; weight_kg: number | null; needs_weight: boolean; target: Target | null };
+  type Goal = { date: string; goal: string | null; split: number[]; burn: number | null; forecast: boolean; minutes: number; load: string; weight_kg: number | null; needs_weight: boolean; target: Target | null; plan: Plan | null };
+  // plán k cílové váze (#391)
+  type Plan = {
+    target_kg: number;
+    now_kg: number;
+    direction: 'lose' | 'gain' | 'reached';
+    left_kg: number;
+    pace: string;
+    weekly_kg: number;
+    weekly_pct: number;
+    daily_kcal: number;
+    eta: string | null;
+    target_date: string | null;
+    too_fast: boolean;
+    earliest: string | null;
+    trend_weekly_kg: number | null;
+  };
   type Energy = { days: { date: string; total: number | null }[]; forecast: { date: string; total: number | null }[]; today?: { date: string; total: number | null } };
 
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -105,7 +121,41 @@
     { value: 'lose_mild', label: t('Mírně hubnout'), hint: t('O 10 % méně než výdej, v den dlouhého tréninku o 5 %.') },
     { value: 'lose', label: t('Hubnout'), hint: t('O 20 % méně než výdej, v den dlouhého tréninku o 10 %. Víc bílkovin, aby zůstaly svaly.') },
     { value: 'gain', label: t('Nabírat svaly'), hint: t('O 10 % víc než výdej a víc bílkovin.') },
+    { value: 'weight', label: t('Cílová váha'), hint: t('Zadáš váhu a případně termín, Peaka spočítá rozumné tempo a denní deficit.') },
   ]);
+  // tempo v % váhy týdně (hubnutí / nabírání), jako v jádře
+  const PACES = { gentle: [0.5, 0.25], moderate: [0.75, 0.35], fast: [1, 0.5] } as const;
+  type PaceKey = keyof typeof PACES;
+  const paceOpts = $derived([
+    { value: 'gentle' as PaceKey, label: t('Pozvolna') },
+    { value: 'moderate' as PaceKey, label: t('Středně') },
+    { value: 'fast' as PaceKey, label: t('Rychleji') },
+  ]);
+  const kgNow = $derived(goal?.plan?.now_kg ?? goal?.weight_kg ?? null);
+  // náhled plánu ve formuláři (přesně ho pak spočítá jádro)
+  const wPrev = $derived.by(() => {
+    const tk = Number(String(gForm.target_kg).replace(',', '.'));
+    if (gForm.goal !== 'weight' || !kgNow || !(tk >= 30 && tk <= 250)) return null;
+    const diff = tk - kgNow;
+    if (Math.abs(diff) < 0.3) return { reached: true, weekly: 0, days: 0, kcal: 0, fast: false };
+    const gain = diff > 0;
+    const max = (kgNow * (gain ? 0.5 : 1)) / 100;
+    let weekly = (kgNow * PACES[gForm.pace][gain ? 1 : 0]) / 100;
+    let fast = false;
+    if (gForm.target_date && gForm.target_date > today) {
+      const weeks = (new Date(gForm.target_date + 'T12:00').getTime() - new Date(today + 'T12:00').getTime()) / 6048e5;
+      weekly = Math.abs(diff) / weeks;
+      if (weekly > max) (weekly = max), (fast = true);
+    }
+    return { reached: false, weekly, days: Math.ceil((Math.abs(diff) / weekly) * 7), kcal: Math.round((weekly * 7700) / 7) * (gain ? 1 : -1), fast };
+  });
+  // váha bez zbytečné desetinné nuly („74 kg“, „6,1 kg“)
+  const kg1 = (v: number) => num(v, Number.isInteger(v) ? 0 : 1);
+  const addDays = (n: number) => {
+    const d = new Date(today + 'T12:00');
+    d.setDate(d.getDate() + n);
+    return iso(d);
+  };
   const goalLabel = (v: string | null | undefined) => GOALS.find((x) => x.value === v)?.label ?? '';
   const LOADS: Record<string, string> = $derived({
     rest: t('klidový den'),
@@ -115,16 +165,25 @@
     very_high: t('dlouhý trénink'),
     extreme: t('velmi dlouhý trénink'),
   });
-  let gForm = $state({ goal: '', split: [25, 35, 30, 10] });
+  let gForm = $state<{ goal: string; split: number[]; target_kg: string; target_date: string; pace: PaceKey }>({ goal: '', split: [25, 35, 30, 10], target_kg: '', target_date: '', pace: 'gentle' });
   const splitSum = $derived(gForm.split.reduce((a, b) => a + (Number(b) || 0), 0));
   function openGoal() {
-    gForm = { goal: goal?.goal ?? '', split: [...(goal?.split ?? [25, 35, 30, 10])] };
+    const p = goal?.plan;
+    gForm = {
+      goal: goal?.goal ?? '',
+      split: [...(goal?.split ?? [25, 35, 30, 10])],
+      target_kg: p ? String(p.target_kg).replace('.', ',') : '',
+      target_date: p?.target_date ?? '',
+      pace: (p?.pace as PaceKey) ?? 'gentle',
+    };
     sheet = 'goal';
   }
   async function saveGoal(e: SubmitEvent) {
     e.preventDefault();
     try {
-      await put('/m/energy/cil', { goal: gForm.goal, split: gForm.split.map((x) => Number(x) || 0) });
+      const body: Record<string, unknown> = { goal: gForm.goal, split: gForm.split.map((x) => Number(x) || 0) };
+      if (gForm.goal === 'weight') Object.assign(body, { target_kg: Number(String(gForm.target_kg).replace(',', '.')), target_date: gForm.target_date, pace: gForm.pace });
+      await put('/m/energy/cil', body);
       sheet = '';
       await loadGoal();
       toast = { message: t('Cíl uložen'), tone: 'ok' };
@@ -458,6 +517,26 @@
   </div>
 {/snippet}
 
+{#snippet planBox(p: Plan)}
+  <div class="plan">
+    {#if p.direction === 'reached'}
+      <b>{t('Cílová váha {kg} kg je splněná', { kg: kg1(p.target_kg) })}</b>
+      <span class="muted">{t('Teď ji drž: příjem = výdej dne.')}</span>
+    {:else}
+      <b>{t('Cíl {t} kg · zbývá {l} kg', { t: kg1(p.target_kg), l: kg1(p.left_kg) })}</b>
+      <span>
+        {p.direction === 'lose' ? t('{w} kg týdně (deficit {k} kcal denně)', { w: '−' + num(p.weekly_kg, 2), k: num(-p.daily_kcal) }) : t('{w} kg týdně (přebytek {k} kcal denně)', { w: '+' + num(p.weekly_kg, 2), k: num(p.daily_kcal) })}{#if p.eta}{' · '}{t('cíle dosáhneš kolem {d}', { d: dayMonth(p.eta) })}{/if}
+      </span>
+      {#if p.too_fast && p.earliest}
+        <Notice tone="warn">{t('Do {d} to rozumným tempem nejde, počítám s nejvyšším rozumným tempem ({w} kg týdně). Reálný termín je kolem {e}.', { d: dayMonth(p.target_date ?? ''), w: num(p.weekly_kg, 2), e: dayMonth(p.earliest) })}</Notice>
+      {/if}
+      {#if p.trend_weekly_kg != null}
+        <span class="muted">{t('Podle vážení za 4 týdny: {w} kg týdně', { w: (p.trend_weekly_kg > 0 ? '+' : p.trend_weekly_kg < 0 ? '−' : '') + num(Math.abs(p.trend_weekly_kg), 2) })}</span>
+      {/if}
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet goalSum(tg: Target)}
   <Card class="sum">
     <div class="head">
@@ -482,6 +561,7 @@
       {@render macroRow('c', t('Sacharidy'), day?.total.carbs ?? null, tg.carbs)}
       {@render macroRow('f', t('Tuky'), day?.total.fat ?? null, tg.fat)}
     </div>
+    {#if goal?.plan}{@render planBox(goal.plan)}{/if}
     <p class="why">
       {goal?.forecast ? t('Výdej ≈ {k} kcal', { k: kcal(goal?.burn) }) : t('Výdej {k} kcal', { k: kcal(goal?.burn) })}{tg.adjust_pct ? ` ${tg.adjust_pct > 0 ? '+' : '−'} ${num(Math.abs(tg.adjust_pct))} %` : ''}
       · {LOADS[goal?.load ?? 'rest']}{goal?.minutes ? ` (${num(goal.minutes)} min)` : ''}
@@ -725,6 +805,28 @@
         </label>
       {/each}
     </div>
+    {#if gForm.goal === 'weight'}
+      <div class="wform">
+        <Field label={t('Cílová váha (kg)')}><input class="input" inputmode="decimal" bind:value={gForm.target_kg} required /></Field>
+        <Field label={t('Termín (nepovinný)')}><input class="input" type="date" min={addDays(1)} bind:value={gForm.target_date} /></Field>
+        {#if !gForm.target_date}
+          <div class="wide"><Segmented options={paceOpts} bind:value={gForm.pace} label={t('Tempo')} /></div>
+        {/if}
+        {#if !kgNow}
+          <p class="wide muted">{t('Chybí ti aktuální váha: po uložení si o ni Jídelníček řekne.')}</p>
+        {:else if wPrev}
+          <p class="wide prev">
+            {#if wPrev.reached}
+              {t('Tuhle váhu už máš ({kg} kg).', { kg: num(kgNow, 1) })}
+            {:else}
+              {t('Z {now} kg: {w} kg týdně ({p} % váhy), {k} kcal denně, cíl kolem {d}.', { now: num(kgNow, 1), w: num(wPrev.weekly, 2), p: num((wPrev.weekly / kgNow) * 100, 2), k: (wPrev.kcal > 0 ? '+' : '−') + num(Math.abs(wPrev.kcal)), d: dayMonth(addDays(wPrev.days)) })}
+            {/if}
+          </p>
+          {#if wPrev.fast}<Notice tone="warn">{t('Termín je moc blízko: rozumné je nejvýš 1 % váhy týdně při hubnutí a 0,5 % při nabírání. Počítá se s tím nejvyšším.')}</Notice>{/if}
+        {/if}
+        <p class="wide note">{t('Rozumné tempo je 0,5–1 % váhy týdně, pomalejší lépe chrání svaly. Deficit je nejvýš 25 % výdeje dne, v den dlouhého tréninku poloviční.')}</p>
+      </div>
+    {/if}
     <p class="note">{t('Sacharidy se řídí dnešním tréninkem (klidový den 3,5 g/kg, hodina tréninku 6 g/kg, dlouhý trénink 8–9 g/kg), tuky dostanou zbytek, aspoň 20 % energie. Váha z posledního vážení.')}</p>
     <fieldset class="split">
       <legend>{t('Rozdělení dne do jídel (%)')}</legend>
@@ -739,7 +841,7 @@
       {#if goal?.goal}
         <Button variant="ghost" onclick={() => (gForm.goal = '')}>{t('Bez cíle')}</Button>
       {/if}
-      <Button type="submit" variant="primary" icon="check" disabled={Math.round(splitSum) !== 100}>{t('Uložit cíl')}</Button>
+      <Button type="submit" variant="primary" icon="check" disabled={Math.round(splitSum) !== 100 || (gForm.goal === 'weight' && !(Number(String(gForm.target_kg).replace(',', '.')) >= 30))}>{t('Uložit cíl')}</Button>
     </div>
   </form>
 </Sheet>
@@ -1001,6 +1103,25 @@
   }
   .gopt small {
     color: var(--muted);
+  }
+  .wform {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-3);
+  }
+  .wform .wide {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .prev {
+    font-weight: 600;
+  }
+  .plan {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--accent-soft);
   }
   .split {
     display: grid;

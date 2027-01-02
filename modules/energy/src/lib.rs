@@ -52,7 +52,7 @@ static MANIFEST: Manifest = Manifest {
         },
         ConfigField {
             key: "goal",
-            label: peaka_core::tr!("Cíl jídelníčku: maintain (udržet), lose_mild (mírně hubnout), lose (hubnout), gain (nabírat svaly); volí se v Jídelníčku"),
+            label: peaka_core::tr!("Cíl jídelníčku: maintain (udržet), lose_mild (mírně hubnout), lose (hubnout), gain (nabírat svaly), weight (cílová váha); volí se v Jídelníčku"),
             env: "ENERGY_GOAL",
             secret: false,
             required: false,
@@ -65,6 +65,30 @@ static MANIFEST: Manifest = Manifest {
             secret: false,
             required: false,
             default: Some("25,35,30,10"),
+        },
+        ConfigField {
+            key: "target_kg",
+            label: peaka_core::tr!("Cílová váha v kg (cíl weight)"),
+            env: "ENERGY_TARGET_KG",
+            secret: false,
+            required: false,
+            default: None,
+        },
+        ConfigField {
+            key: "target_date",
+            label: peaka_core::tr!("Termín cílové váhy (RRRR-MM-DD), prázdné = podle tempa"),
+            env: "ENERGY_TARGET_DATE",
+            secret: false,
+            required: false,
+            default: None,
+        },
+        ConfigField {
+            key: "pace",
+            label: peaka_core::tr!("Tempo k cílové váze: gentle, moderate, fast"),
+            env: "ENERGY_PACE",
+            secret: false,
+            required: false,
+            default: Some("gentle"),
         },
     ],
     permissions: &["energy:read"],
@@ -461,12 +485,16 @@ async fn goal_get(State(rt): State<Arc<Runtime>>, Query(q): Query<GoalQ>) -> Res
 
 #[derive(Deserialize)]
 struct GoalIn {
-    /// `maintain` | `lose_mild` | `lose` | `gain`, prázdné = zrušit cíl
+    /// `maintain` | `lose_mild` | `lose` | `gain` | `weight`, prázdné = zrušit cíl
     goal: Option<String>,
     /// čtyři podíly v % (snídaně, oběd, večeře, svačiny)
     split: Option<[f64; 4]>,
     /// chybějící váha zadaná přímo v Jídelníčku: dnešní ruční vážení
     kg: Option<f64>,
+    /// cílová váha, termín (RRRR-MM-DD, prázdný = podle tempa) a tempo (#391)
+    target_kg: Option<f64>,
+    target_date: Option<String>,
+    pace: Option<String>,
 }
 
 async fn goal_put(State(rt): State<Arc<Runtime>>, Json(inp): Json<GoalIn>) -> Response {
@@ -486,6 +514,27 @@ async fn goal_put(State(rt): State<Arc<Runtime>>, Json(inp): Json<GoalIn>) -> Re
             return (StatusCode::BAD_REQUEST, peaka_core::tr!("rozdělení jídel musí dát dohromady 100 %")).into_response();
         }
         v.insert("meal_split".to_string(), s.iter().map(|x| x.round().to_string()).collect::<Vec<_>>().join(","));
+    }
+    if let Some(t) = inp.target_kg {
+        if !(30.0..=250.0).contains(&t) {
+            return (StatusCode::BAD_REQUEST, peaka_core::tr!("cílová váha musí být 30 až 250 kg")).into_response();
+        }
+        v.insert("target_kg".to_string(), format!("{}", (t * 10.0).round() / 10.0));
+    }
+    if let Some(d) = inp.target_date.as_deref().map(str::trim) {
+        if !d.is_empty() && date(d).is_none_or(|x| x <= Local::now().date_naive()) {
+            return (StatusCode::BAD_REQUEST, peaka_core::tr!("termín musí být datum v budoucnu")).into_response();
+        }
+        v.insert("target_date".to_string(), d.to_string());
+    }
+    if let Some(p) = inp.pace.as_deref().map(str::trim) {
+        if !goal::PACES.iter().any(|x| x.0 == p) {
+            return (StatusCode::BAD_REQUEST, peaka_core::tr!("neznámé tempo")).into_response();
+        }
+        v.insert("pace".to_string(), p.to_string());
+    }
+    if inp.goal.as_deref().map(str::trim) == Some("weight") && inp.target_kg.is_none() && goal::target_kg(&rt).is_none() {
+        return (StatusCode::BAD_REQUEST, peaka_core::tr!("k cíli zadej cílovou váhu")).into_response();
     }
     if let Some(kg) = inp.kg {
         let now = Local::now();

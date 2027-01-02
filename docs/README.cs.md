@@ -43,7 +43,7 @@ Garmin Connect slouží jen jako zdroj dat a cesta k hodinkám.
 - **Energie:** denní výdej kalorií, vlastní odhad Peaky vedle Garminu (běh podle váhy a vzdálenosti, BMR ze složení
   těla, sražené aktivní kalorie Garminu) a předpověď na 7 dní podle tréninkového plánu.
 - **Jídelníček:** zápis na telefonu na pár klepnutí: vlastní databáze potravin s naposledy zapsanými nahoře, porce,
-  uložená jídla, „jako včera“; podle zvoleného cíle (udržet, hubnout, nabírat svaly) den ukazuje, kolik
+  uložená jídla, „jako včera“; podle zvoleného cíle (udržet, hubnout, nabírat svaly, nebo cílová váha s rozumným tempem, denním deficitem a odhadem data) den ukazuje, kolik
   kcal, bílkovin, sacharidů a tuků zbývá, a doporučení u každého jídla; sacharidy podle tréninku dne (g na kg váhy). Výrobky z
   [Open Food Facts](https://openfoodfacts.org) podle názvu nebo načtením čárového kódu fotoaparátem telefonu; výrobek,
   který tam není, přečte z fotky nutriční tabulky tvůj AI model a hodnoty se navzájem zkontrolují. Základní potraviny
